@@ -307,3 +307,17 @@ describe('postal codes and French articles', () => {
     expect(r.rawAddress).toBe('12 Rue du Midi, Lachine');
   });
 });
+
+describe('province / country suffix', () => {
+  it.each(['1234 Boul. Hymus, Pointe-Claire, QC', '1234 Boul. Hymus, Pointe-Claire (Québec)', '1234 Boul. Hymus, Pointe-Claire, QC, Canada'])(
+    'drops it from the key: %s',
+    (raw) => expect(normalizeAddress(raw)).toBe(normalizeAddress('1234 Boul. Hymus, Pointe-Claire')),
+  );
+  it('keeps streets named Québec / Canada', () => {
+    expect(normalizeAddress('1234 Rue de Québec')).toBe('1234 rue quebec');
+    expect(normalizeAddress('1234 Avenue du Canada, Montréal')).toBe('1234 ave canada montreal');
+  });
+  it('re-normalizes a stored key ending in qc (db v3 migration)', () => {
+    expect(normalizeAddress('1234 boul hymus pointe claire qc')).toBe('1234 boul hymus pointe claire');
+  });
+});

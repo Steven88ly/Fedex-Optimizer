@@ -10,6 +10,14 @@ async function rekeyAddresses(db: SQLite.SQLiteDatabase): Promise<void> {
       if (nk === k) continue;
       // Unique tables: if the new key already exists keep that row and drop the old one.
       await db.runAsync(`UPDATE OR IGNORE ${table} SET normalized_address = ? WHERE normalized_address = ?`, nk, k);
+      // A drop note is user data: on collision append the old note to the kept one instead of losing it.
+      if (table === 'stop_intel')
+        await db.runAsync(
+          `UPDATE stop_intel SET note_text = note_text || ' • ' || (SELECT note_text FROM stop_intel WHERE normalized_address = ?1)
+           WHERE normalized_address = ?2 AND note_text <> (SELECT note_text FROM stop_intel WHERE normalized_address = ?1)`,
+          k,
+          nk,
+        );
       await db.runAsync(`DELETE FROM ${table} WHERE normalized_address = ?`, k);
     }
   }
@@ -55,6 +63,8 @@ const MIGRATIONS: (string | ((db: SQLite.SQLiteDatabase) => Promise<void>))[] = 
      resolved_at TEXT NOT NULL
    );`,
   // v2: French articles dropped from normalized addresses.
+  rekeyAddresses,
+  // v3: trailing province/country ("qc", "quebec", "canada") dropped.
   rekeyAddresses,
 ];
 

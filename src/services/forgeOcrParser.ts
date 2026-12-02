@@ -131,6 +131,7 @@ const STREET_TYPES: Record<string, string> = {
 const TYPE_VALUES = new Set(Object.values(STREET_TYPES));
 const POSTFIX_TYPES = new Set(['boul', 'ave', 'road', 'drive', 'cres']);
 const UNIT_WORDS = new Set(['apt', 'app', 'appt', 'appartement', 'unit', 'unite', 'suite', 'bureau', 'local', 'porte']);
+const PROVINCE_WORDS = new Set(['qc', 'quebec', 'canada']);
 const ARTICLES = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'd', 'l']);
 const DIRECTIONS:Record<string, string> = {
   n: 'nord', nord: 'nord', north: 'nord',
@@ -198,7 +199,11 @@ export function normalizeAddress(raw: string): string {
     const at = out[end - 1] !== 'street' && TYPE_VALUES.has(out[end - 1]!) ? end - 1 : out.findIndex((t, i) => i >= 2 && i < end && POSTFIX_TYPES.has(t));
     if (end > 2 && at > 1 && !/^\d/.test(out[1]!) && (out[1] === 'cote' || !TYPE_VALUES.has(out[1]!))) out.splice(1, 0, ...out.splice(at, 1));
   }
-  return out.filter((t) => t !== ',').join(' ');
+  const key = out.filter((t) => t !== ',');
+  // Trailing province/country ("…, QC", "(Québec)", ", Canada") is often cut off a frame; it must not split the key.
+  // Comma-free on purpose so stored keys re-key too. Not right after a street type: "1234 Rue de Québec" is a street.
+  while (key.length > 3 && PROVINCE_WORDS.has(key[key.length - 1]!) && !TYPE_VALUES.has(key[key.length - 2]!)) key.pop();
+  return key.join(' ');
 }
 
 // ---------------------------------------------------------------- address extraction
