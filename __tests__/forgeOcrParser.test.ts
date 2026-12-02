@@ -308,6 +308,34 @@ describe('postal codes and French articles', () => {
   });
 });
 
+describe('typeless streets and midi / noon', () => {
+  it.each([
+    ['1234 Hymus, Pointe-Claire 10:30', '1234 Hymus, Pointe-Claire', 630],
+    ['#12 · 1234 Hymus · Pointe-Claire · 10:30', '1234 Hymus, Pointe-Claire', 630],
+    ['5800 Côte-de-Liesse, Dorval', '5800 Côte-de-Liesse, Dorval', 1200],
+    ['1234 de Salaberry, Montréal EOD', '1234 de Salaberry, Montréal', 1200],
+  ])('accepts a street with no type when a separator follows the name: %s', (row, raw, commit) => {
+    expect(parseRow(row)).toMatchObject({ rawAddress: raw, commitTimeMinutes: commit, civicNumber: raw.split(' ')[0] });
+  });
+  it.each(['Stop 12, Pointe-Claire', 'Stop 12 Kirkland, QC', 'Arrêt 12 Dorval, YUL', 'STOP 12 OF 25, Dorval', '#12 · Pointe-Claire', '3 Packages, Dorval'])(
+    'still rejects stop labels as typeless streets: %s',
+    (row) => expect(parseRow(row)).toBeNull(),
+  );
+  it.each([
+    ['300 Boul. des Sources 12 midi', 720],
+    ['300 Boul. des Sources 12h midi', 720],
+    ['300 Boul. des Sources avant-midi', 720],
+    ['300 Boul. des Sources AVANT MIDI', 720],
+    ['300 Boul. des Sources noon', 720],
+    ['300 Boul. des Sources 12 PM', 720],
+  ])('reads %s as noon and strips it from the address', (row, commit) => {
+    expect(parseRow(row)).toMatchObject({ rawAddress: '300 Boul. des Sources', commitTimeMinutes: commit });
+  });
+  it('keeps Midi as a street name after a street type', () => {
+    expect(parseRow('12 Rue Midi, Lachine')).toMatchObject({ rawAddress: '12 Rue Midi, Lachine', commitTimeMinutes: 1200 });
+  });
+});
+
 describe('province / country suffix', () => {
   it.each(['1234 Boul. Hymus, Pointe-Claire, QC', '1234 Boul. Hymus, Pointe-Claire (Québec)', '1234 Boul. Hymus, Pointe-Claire, QC, Canada'])(
     'drops it from the key: %s',

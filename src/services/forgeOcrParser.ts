@@ -78,13 +78,17 @@ function matchToMinutes(m: RegExpExecArray): number | null {
 function findTimes(text: string): { minutes: number; start: number; end: number }[] {
   const out: { minutes: number; start: number; end: number }[] = [];
   // Blank postal codes (same length, so spans stay valid): "Kirkland H9H 5G5" would read "9H" as 09:00.
-  // "midi" (noon) → same-length "12 h" so TIME_RE reads it; not the street name "Rue du Midi".
-  const masked = text.replace(POSTAL_RE, (p) => ' '.repeat(p.length)).replace(/(?<!\b(?:du|de)\s+)\bmidi\b/gi, '12 h');
+  // "midi"/"noon" (with any "12h"/"avant-" before it) → one "12 h" span, \0-padded to length, so "12h midi" isn't 12:12.
+  // Not a street name: "Rue du Midi", "Rue Midi".
+  const masked = text
+    .replace(POSTAL_RE, (p) => ' '.repeat(p.length))
+    .replace(/(?<!\b(?:du|de|rue|boul|bd|av|ave|avenue|ch|chemin|pl|place)\.?\s+)(?:\bavant[\s-]*)?(?:\b12\s*h?\s*)?\b(?:midi|noon)\b/gi, (p) => '12 h'.padEnd(p.length, '\0'));
   TIME_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = TIME_RE.exec(masked))) {
     const minutes = matchToMinutes(m);
-    if (minutes != null) out.push({ minutes, start: m.index, end: m.index + m[0].length });
+    const end = m.index + m[0].length;
+    if (minutes != null) out.push({ minutes, start: m.index, end: end + /^\0*/.exec(masked.slice(end))![0].length });
   }
   return out;
 }
@@ -214,6 +218,17 @@ const CIVIC_RE = /(?<![\d:])(?:(\d{1,5}[a-z]?)\s*-\s*)?(\d{1,6}(?:-?[a-z])?)\b(?
 
 const NAME_WORD = /^(?:[a-z]|\d+(?:e|er|re|eme|ieme|st|nd|rd|th)$)/;
 
+/**
+ * Forge often drops the type ("1234 Hymus, Pointe-Claire"). Accept 1–3 letter-only words then a column
+ * separator, unless the number is a stop label ("Stop 12 Kirkland, QC") or a count ("3 Packages, Dorval").
+ * shortcut: no separator ("1234 HYMUS POINTE-CLAIRE") is still rejected; needs a municipality list to split street from city.
+ */
+function isTypelessStreet(before: string, rest: string): boolean {
+  if (/(?:\bstop|\barr[eê]t|#|\bno\.?)\s*$/i.test(before)) return false;
+  const m = /^\s+([a-zà-ÿ'’.-]+(?:\s+[a-zà-ÿ'’.-]+){0,2})\s*[,·•|]\s*[a-zà-ÿ]/i.exec(rest);
+  return !!m && !/^(?:stops?|packages?|parcels?|items?|of|sur)\b/i.test(m[1]!);
+}
+
 interface AddressParts {
   rawAddress: string;
   civicNumber: string;
@@ -231,7 +246,8 @@ function extractAddress(text: string): AddressParts | null {
     // Many Montreal streets carry no type, only a direction: "1234 Sherbrooke O", "1234 René-Lévesque Ouest".
     const dirAt = words.slice(1, 5).findIndex((w) => DIRECTIONS[w] !== undefined);
     const markerAt = keywordAt !== -1 ? keywordAt : dirAt !== -1 ? dirAt + 1 : -1;
-    if (!NAME_WORD.test(words[0] ?? '') || markerAt === -1 || !words.some((w, i) => i !== markerAt && NAME_WORD.test(w))) continue;
+    if (!NAME_WORD.test(words[0] ?? '')) continue;
+    if (markerAt === -1 ? !isTypelessStreet(text.slice(0, m.index), rest) : !words.some((w, i) => i !== markerAt && NAME_WORD.test(w))) continue;
     let rawAddress = text
       .slice(m.index)
       .replace(/^([^\s,]+)\s*,/, '$1 ') // "1234, rue X" → "1234 rue X" so a leading unit lands after the street
