@@ -80,9 +80,11 @@ function findTimes(text: string): { minutes: number; start: number; end: number 
   // Blank postal codes (same length, so spans stay valid): "Kirkland H9H 5G5" would read "9H" as 09:00.
   // "midi"/"noon" (with any "12h"/"avant-" before it) → one "12 h" span, \0-padded to length, so "12h midi" isn't 12:12.
   // Not a street name: "Rue du Midi", "Rue Midi".
+  // "(en) après-midi" is the afternoon, not noon: read it as the 17:00 commercial deadline (never loosen to 20:00).
   const masked = text
     .replace(POSTAL_RE, (p) => ' '.repeat(p.length))
-    .replace(/(?<!\b(?:du|de|rue|boul|bd|av|ave|avenue|ch|chemin|pl|place)\.?\s+)(?:\bavant[\s-]*)?(?:\b12\s*h?\s*)?\b(?:midi|noon)\b/gi, (p) => '12 h'.padEnd(p.length, '\0'));
+    .replace(/(?:\ben\s+)?\bapr[eè]s[\s-]*midi\b/gi, (p) => '17 h'.padEnd(p.length, '\0'))
+    .replace(/(?<!\b(?:du|de|rue|boul|bd|av|ave|avenue|ch|chemin|pl|place)\.?\s+)(?:\b(?:avant|before|by)[\s-]*)?(?:\b12\s*h?\s*)?\b(?:midi|noon)\b/gi, (p) => '12 h'.padEnd(p.length, '\0'));
   TIME_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = TIME_RE.exec(masked))) {
@@ -218,15 +220,39 @@ const CIVIC_RE = /(?<![\d:])(?:(\d{1,5}[a-z]?)\s*-\s*)?(\d{1,6}(?:-?[a-z])?)\b(?
 
 const NAME_WORD = /^(?:[a-z]|\d+(?:e|er|re|eme|ieme|st|nd|rd|th)$)/;
 
+// Greater Montreal municipalities (accent-stripped) that can end a typeless street with no separator.
+// shortcut: West Island + central island + Laval/Longueuil only; add a city here when Forge shows one that's missing.
+const CITY_RE = new RegExp(
+  '^(?:' +
+    [
+      'montreal(?:[\\s-](?:ouest|nord|est))?', 'dorval', 'pointe[\\s-]claire', 'kirkland', 'beaconsfield', "baie[\\s-]d['’]?\\s?urfe",
+      '(?:sainte?|ste?)[\\s-]anne[\\s-]de[\\s-]bellevue', 'senneville', 'dollard[\\s-]des[\\s-]ormeaux', 'ddo', 'pierrefonds(?:[\\s-]roxboro)?',
+      'roxboro', "(?:l['’]?\\s?)?ile[\\s-]bizard", "(?:l['’]?\\s?)?ile[\\s-]perrot", 'lachine', 'lasalle', '(?:ville[\\s-])?(?:saint|st)[\\s-]laurent',
+      'verdun', 'westmount', 'outremont', 'mont[\\s-]royal', 'tmr', 'cote[\\s-](?:saint|st)[\\s-]luc', 'hampstead', 'laval', 'longueuil',
+      'anjou', '(?:saint|st)[\\s-]leonard', 'vaudreuil[\\s-]dorion', 'pincourt',
+    ].join('|') +
+    ")(?=[\\s,]|$)",
+  'i',
+);
+const NOT_A_STREET = /^(?:stops?|packages?|parcels?|items?|of|sur)\b/i;
+
 /**
  * Forge often drops the type ("1234 Hymus, Pointe-Claire"). Accept 1–3 letter-only words then a column
- * separator, unless the number is a stop label ("Stop 12 Kirkland, QC") or a count ("3 Packages, Dorval").
- * shortcut: no separator ("1234 HYMUS POINTE-CLAIRE") is still rejected; needs a municipality list to split street from city.
+ * separator or a known city, unless the number is a stop label ("Stop 12 Kirkland, QC") or a count ("3 Packages, Dorval").
+ * Returns `rest` to use (a comma inserted before a separator-less city, so the key and geocode query match the comma form), or null.
  */
-function isTypelessStreet(before: string, rest: string): boolean {
-  if (/(?:\bstop|\barr[eê]t|#|\bno\.?)\s*$/i.test(before)) return false;
+function typelessStreetRest(before: string, rest: string): string | null {
+  if (/(?:\bstop|\barr[eê]t|#|\bno\.?)\s*$/i.test(before)) return null;
   const m = /^\s+([a-zà-ÿ'’.-]+(?:\s+[a-zà-ÿ'’.-]+){0,2})\s*[,·•|]\s*[a-zà-ÿ]/i.exec(rest);
-  return !!m && !/^(?:stops?|packages?|parcels?|items?|of|sur)\b/i.test(m[1]!);
+  if (m) return NOT_A_STREET.test(m[1]!) ? null : rest;
+  const words = rest.trim().split(/\s+/);
+  for (let n = 1; n <= 3 && n < words.length; n++) {
+    const name = words.slice(0, n).join(' ');
+    if (!/^[a-zà-ÿ'’.\s-]+$/i.test(name) || NOT_A_STREET.test(name)) return null;
+    const city = words.slice(n).join(' ');
+    if (CITY_RE.test(stripAccents(city))) return ` ${name}, ${city}`;
+  }
+  return null;
 }
 
 interface AddressParts {
@@ -239,7 +265,7 @@ function extractAddress(text: string): AddressParts | null {
   CIVIC_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = CIVIC_RE.exec(text))) {
-    const rest = text.slice(m.index + m[0].length);
+    let rest = text.slice(m.index + m[0].length);
     const words = stripAccents(rest).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
     // First word must be a name or ordinal ("32e Avenue"), which skips "STOP 12 1234 ..."; street keyword must appear early (first 3 words) and at least one alphabetic name word.
     const keywordAt = words.slice(0, 3).findIndex((w) => STREET_KEYWORDS.has(w));
@@ -247,9 +273,12 @@ function extractAddress(text: string): AddressParts | null {
     const dirAt = words.slice(1, 5).findIndex((w) => DIRECTIONS[w] !== undefined);
     const markerAt = keywordAt !== -1 ? keywordAt : dirAt !== -1 ? dirAt + 1 : -1;
     if (!NAME_WORD.test(words[0] ?? '')) continue;
-    if (markerAt === -1 ? !isTypelessStreet(text.slice(0, m.index), rest) : !words.some((w, i) => i !== markerAt && NAME_WORD.test(w))) continue;
-    let rawAddress = text
-      .slice(m.index)
+    if (markerAt === -1) {
+      const typeless = typelessStreetRest(text.slice(0, m.index), rest);
+      if (typeless === null) continue;
+      rest = typeless;
+    } else if (!words.some((w, i) => i !== markerAt && NAME_WORD.test(w))) continue;
+    let rawAddress = (m[0] + rest)
       .replace(/^([^\s,]+)\s*,/, '$1 ') // "1234, rue X" → "1234 rue X" so a leading unit lands after the street
       .replace(/\s+/g, ' ')
       // Column separators ("Hymus · Pointe-Claire · ·") become commas only here: before extraction a
@@ -276,7 +305,7 @@ export function parseRow(row: string): ParsedStop | null {
   // then strip the count too before address extraction.
   let cleaned = row;
   // A connector right before the time ("Kirkland à 10h30", "@ 17:00") goes with it; never a bare "a" (could be unit A).
-  for (const t of findTimes(row).reverse()) cleaned = cleaned.slice(0, t.start).replace(/(?:^|\s)(?:à|@|avant)\s*$/i, '') + ' ' + cleaned.slice(t.end);
+  for (const t of findTimes(row).reverse()) cleaned = cleaned.slice(0, t.start).replace(/(?:^|\s)(?:à|@|avant|before|by)\s*$/i, '') + ' ' + cleaned.slice(t.end);
   cleaned = cleaned.replace(new RegExp(EOD_RE.source, 'gi'), ' ').replace(/\b\d{8,}\b/g, ' ');
   const packageCount = parsePackageCount(cleaned);
   cleaned = cleaned
@@ -330,8 +359,14 @@ type Dedupable = Pick<ParsedStop, 'normalizedAddress' | 'civicNumber' | 'unit'>;
  * Without the exact civic gate "1234 Boul X" and "1236 Boul X" would merge (similarity ≈ 0.94).
  */
 export function isSameStop(a: Dedupable, b: Dedupable): boolean {
-  return a.civicNumber === b.civicNumber && a.unit === b.unit && similarity(a.normalizedAddress, b.normalizedAddress) >= DEDUP_SIMILARITY;
+  if (a.civicNumber !== b.civicNumber || a.unit !== b.unit) return false;
+  if (similarity(a.normalizedAddress, b.normalizedAddress) >= DEDUP_SIMILARITY) return true;
+  // A frame that dropped the type ("555 Lakeshore, Dorval") is the typed scan ("555 Lakeshore Rd"); two different types never merge.
+  const ta = withoutTypes(a.normalizedAddress), tb = withoutTypes(b.normalizedAddress);
+  return (ta === a.normalizedAddress) !== (tb === b.normalizedAddress) && similarity(ta, tb) >= DEDUP_SIMILARITY;
 }
+
+const withoutTypes = (key: string) => key.split(' ').filter((t) => !TYPE_VALUES.has(t)).join(' ');
 
 /**
  * Merges newly scanned stops into the captured list. Returns only net-new stops in `added`

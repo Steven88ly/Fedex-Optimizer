@@ -59,6 +59,7 @@ export default function ScanScreen() {
     setStops(next);
     setPasted('');
     if (added) await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    else Alert.alert('No new stops', `All ${parsed.length} parsed stops were already captured.`);
   };
 
   const loadSample = () =>

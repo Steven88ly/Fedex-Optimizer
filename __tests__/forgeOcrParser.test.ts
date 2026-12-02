@@ -349,3 +349,41 @@ describe('province / country suffix', () => {
     expect(normalizeAddress('1234 boul hymus pointe claire qc')).toBe('1234 boul hymus pointe claire');
   });
 });
+
+describe('afternoon / before-noon phrases', () => {
+  it.each([
+    ['1234 Hymus, Pointe-Claire après-midi', 1020],
+    ['1234 Hymus, Pointe-Claire en apres-midi', 1020],
+    ['1234 Hymus, Pointe-Claire Before Noon', 720],
+    ['1234 Hymus, Pointe-Claire by noon', 720],
+  ])('%s → %i with the phrase stripped from the address', (row, commit) => {
+    expect(parseRow(row)).toMatchObject({ rawAddress: '1234 Hymus, Pointe-Claire', normalizedAddress: '1234 hymus pointe claire', commitTimeMinutes: commit });
+  });
+});
+
+describe('typeless street before a known city, no separator', () => {
+  it.each([
+    ['1234 Hymus Pointe-Claire 10:30', '1234 Hymus, Pointe-Claire', 630],
+    ['1234 HYMUS POINTE-CLAIRE', '1234 HYMUS, POINTE-CLAIRE', 1200],
+    ['555 Lakeshore Dorval 2 PKG', '555 Lakeshore, Dorval', 1200],
+    ['1234 de Salaberry Montréal EOD', '1234 de Salaberry, Montréal', 1200],
+    ['200 Brunswick Dollard-des-Ormeaux', '200 Brunswick, Dollard-des-Ormeaux', 1200],
+  ])('%s', (row, raw, commit) => {
+    const p = parseRow(row)!;
+    expect(p).toMatchObject({ rawAddress: raw, commitTimeMinutes: commit });
+    expect(p.normalizedAddress).toBe(normalizeAddress(raw));
+  });
+  it.each(['Stop 12 Dorval', '3 Packages Dorval', '2 Pkgs, Dorval 10:30', '1234 Hymus Toronto'])('still rejects %s', (row) => expect(parseRow(row)).toBeNull());
+});
+
+describe('typed vs typeless dedup', () => {
+  const k = (raw: string) => parseRow(raw)!;
+  it('merges a frame that dropped the street type', () => {
+    expect(isSameStop(k('555 Lakeshore, Dorval'), k('555 Lakeshore Rd, Dorval'))).toBe(true);
+    expect(isSameStop(k('1234 Hymus Pointe-Claire'), k('1234 Boul. Hymus, Pointe-Claire'))).toBe(true);
+  });
+  it('never merges two different street types', () => {
+    // Short keys, so plain similarity (0.73) is below 0.85 and only the type relaxation could merge them.
+    expect(isSameStop(k('12 Rue Elm'), k('12 Boul Elm'))).toBe(false);
+  });
+});
