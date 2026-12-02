@@ -20,6 +20,7 @@ describe('normalizeAddress', () => {
   it('strips accents and handles Ste = sainte vs suite', () => {
     expect(normalizeAddress('20 Côte-Sainte-Catherine')).toBe('20 cote sainte catherine');
     expect(normalizeAddress('20 Ch. Ste-Marie')).toBe('20 ch sainte marie');
+    expect(normalizeAddress('1650 Chem. Saint-François')).toBe(normalizeAddress('1650 Ch Saint-François'));
     expect(normalizeAddress('100 Main St Ste 200')).toBe('100 main street unit 200');
   });
   it('reads trailing St as street, leading St as saint', () => {

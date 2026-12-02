@@ -5,7 +5,7 @@ import { formatMinutes, RouteSession, RouteStop } from '../../src/types/models';
 import { consolidateStops, optimizeRoute } from '../../src/services/commitRouteOptimizer';
 import { assignShelves, filterChecklist } from '../../src/services/shelfAssigner';
 import { geocodeBatch } from '../../src/services/montrealGeocoder';
-import { getActiveSession, getCachedCoords, listStops, putCachedCoords, replaceStops, saveStop } from '../../src/db/repositories';
+import { getActiveSession, getCachedCoords, listStops, putCachedCoords, replaceStops } from '../../src/db/repositories';
 import { StopEditModal } from '../../src/components/StopEditModal';
 import { tierColor } from '../../src/components/StopRowCard';
 
@@ -125,7 +125,10 @@ export default function LoadScreen() {
           setEditing(null);
         }}
         onSave={async (s) => {
-          await saveStop(s);
+          if (!session) return;
+          const next = stops.map((x) => (x.id === s.id ? s : x));
+          // An oversized flip must move the stop to/from Rear-Floor and rebalance the bands, like the row Switch.
+          await replaceStops(session.id, next.every((x) => x.sequenceNumber > 0) ? assignShelves(next) : next);
           setEditing(null);
           await reload();
         }}

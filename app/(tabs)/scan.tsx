@@ -4,7 +4,7 @@ import { useFocusEffect } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { createStop, formatMinutes, RouteSession, RouteStop } from '../../src/types/models';
 import { isSameStop, parseManifestText, parseRow } from '../../src/services/forgeOcrParser';
-import { getActiveSession, listStops, replaceStops, saveStop, startNewSession } from '../../src/db/repositories';
+import { getActiveSession, listStops, replaceStops, startNewSession } from '../../src/db/repositories';
 import { assignShelves } from '../../src/services/shelfAssigner';
 import { buildSampleDorvalManifest } from '../../src/data/sampleDorvalManifest';
 import { StopEditModal } from '../../src/components/StopEditModal';
@@ -144,7 +144,10 @@ export default function ScanScreen() {
           await reload();
         }}
         onSave={async (s) => {
-          await saveStop(s);
+          if (!session) return;
+          const next = editing?.isNew ? [...stops, s] : stops.map((x) => (x.id === s.id ? s : x));
+          // An oversized flip must move the stop to/from Rear-Floor and rebalance the bands (Load tab does the same).
+          await replaceStops(session.id, next.every((x) => x.sequenceNumber > 0) ? assignShelves(next) : next);
           setEditing(null);
           await reload();
           if (editing?.isNew) await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);

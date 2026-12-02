@@ -110,7 +110,7 @@ const STREET_TYPES: Record<string, string> = {
   boul: 'boul', boulevard: 'boul', blvd: 'boul', bd: 'boul', bl: 'boul',
   rue: 'rue',
   ave: 'ave', av: 'ave', avenue: 'ave',
-  ch: 'ch', chemin: 'ch',
+  ch: 'ch', chem: 'ch', chemin: 'ch',
   pl: 'place', place: 'place',
   aut: 'aut', autoroute: 'aut',
   rte: 'route', route: 'route', hwy: 'route', highway: 'route',
