@@ -161,3 +161,33 @@ describe('sample manifest round-trip', () => {
     expect(p!.civicNumber).toBe(/^(?:\d+-)?(\d+)/.exec(raw)![1]);
   });
 });
+
+describe('iteration 3 Quebec edge cases', () => {
+  it('treats a comma as the end of the street for St / direction suffixes', () => {
+    expect(normalizeAddress('1234 Main St, Montreal')).toBe('1234 main street montreal');
+    expect(normalizeAddress('1234 Rue Notre-Dame E., Lachine')).toBe('1234 rue notre dame est lachine');
+    expect(normalizeAddress('1234, rue St-Jean')).toBe('1234 rue saint jean');
+  });
+
+  it.each([
+    ['1234 Sherbrooke O, Montreal', '1234 sherbrooke ouest montreal'],
+    ['1234 René-Lévesque O, Montréal', '1234 rene levesque ouest montreal'],
+    ['1234 de Maisonneuve O', '1234 de maisonneuve ouest'],
+    ['1234 Jean-Talon Est', '1234 jean talon est'],
+  ])('accepts typeless streets with a direction: %s', (row, norm) => {
+    expect(parseRow(row)?.normalizedAddress).toBe(norm);
+  });
+
+  it.each(['1234 E', 'STOP 12 OF 25', 'Tracking 794612345678 E'])('still rejects noise: %s', (row) => {
+    expect(parseRow(row)).toBeNull();
+  });
+
+  it('moves a leading unit to the trailing form so it dedups with other spellings', () => {
+    const lead = parseRow('Suite 200, 1234 Boul. St-Jean, Pointe-Claire')!;
+    expect(lead.rawAddress).toBe('1234 Boul. St-Jean #200, Pointe-Claire');
+    expect(lead.unit).toBe('200');
+    expect(isSameStop(lead, parseRow('1234 Boul. St-Jean Suite 200, Pointe-Claire')!)).toBe(true);
+    expect(isSameStop(parseRow('Suite 200, 1234 Boul. St-Jean')!, parseRow('200-1234 Boul St-Jean')!)).toBe(true);
+    expect(isSameStop(parseRow('Suite 200, 1234 Boul. St-Jean')!, parseRow('Suite 300, 1234 Boul. St-Jean')!)).toBe(false);
+  });
+});

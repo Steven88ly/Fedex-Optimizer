@@ -31,7 +31,7 @@ export function travelMinutes(a: LatLng, b: LatLng): number {
 }
 
 function coordOf(s: RouteStop): LatLng | null {
-  return s.latitude == null || s.longitude == null ? null : { latitude: s.latitude, longitude: s.longitude };
+  return !Number.isFinite(s.latitude) || !Number.isFinite(s.longitude) ? null : { latitude: s.latitude!, longitude: s.longitude! };
 }
 
 /**

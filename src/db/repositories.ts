@@ -131,7 +131,11 @@ export async function saveIntel(stop: RouteStop, noteText: string): Promise<void
   const db = await getDb();
   const text = noteText.trim();
   if (!text) {
-    await db.runAsync('DELETE FROM stop_intel WHERE normalized_address = ?', stop.normalizedAddress);
+    // Same match rule as findIntelForStops, so clearing a coordinate-matched banner actually removes it.
+    await db.runAsync(
+      "DELETE FROM stop_intel WHERE normalized_address = ? OR (coordinate_hash != '' AND coordinate_hash = ?)",
+      stop.normalizedAddress, coordinateHash(stop.latitude, stop.longitude) ?? '',
+    );
     return;
   }
   await db.runAsync(

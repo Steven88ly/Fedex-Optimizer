@@ -37,7 +37,8 @@ export function StopEditModal({ stop, isNew, onSave, onDelete, onClose }: Props)
       ...stop,
       rawAddress: raw,
       normalizedAddress: normalizeAddress(raw),
-      commitTimeMinutes: parseCommitTime(commit),
+      // Typed "1030" means 10:30 here; the OCR parser can't read bare digits as time (they're civic numbers).
+      commitTimeMinutes: parseCommitTime(commit.trim().replace(/^(\d{1,2})(\d{2})$/, '$1:$2')),
       packageCount: Number.isFinite(count) && count > 0 ? count : 1,
       isOversized: oversized,
       // A corrected address must be re-geocoded on the next optimize.

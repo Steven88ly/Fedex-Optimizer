@@ -145,7 +145,9 @@ export function normalizeAddress(raw: string): string {
   const tokens = stripAccents(raw)
     .toLowerCase()
     .replace(/#/g, ' unit ')
-    .replace(/[^a-z0-9]+/g, ' ')
+    // Keep commas as a ',' token: "Main St, Montreal" and "Sherbrooke O, Lachine" end their street there.
+    .replace(/,/g, ' , ')
+    .replace(/[^a-z0-9,]+/g, ' ')
     .trim()
     .split(' ')
     .filter(Boolean)
@@ -155,13 +157,14 @@ export function normalizeAddress(raw: string): string {
   const out: string[] = [];
   tokens.forEach((t, i) => {
     const next = tokens[i + 1];
-    const isEndOrUnit = next === undefined || UNIT_WORDS.has(next) || next === 'unit';
+    const isEndOrUnit = next === undefined || next === ',' || UNIT_WORDS.has(next) || next === 'unit';
+    if (t === ',') return;
     if (t === 'st') out.push(isEndOrUnit && i > 1 ? 'street' : 'saint');
     else if (t === 'ste') out.push(isEndOrUnit && i > 1 ? 'unit' : 'sainte');
     else if (UNIT_WORDS.has(t)) out.push('unit');
     else if (STREET_TYPES[t]) out.push(STREET_TYPES[t]);
     // Directions only as trailing suffix ("Sherbrooke O") so we don't rewrite initials mid-name.
-    else if (DIRECTIONS[t] && i > 1 && (next === undefined || UNIT_WORDS.has(next))) out.push(DIRECTIONS[t]);
+    else if (DIRECTIONS[t] && i > 1 && isEndOrUnit) out.push(DIRECTIONS[t]);
     else out.push(t);
   });
   return out.join(' ');
@@ -189,12 +192,18 @@ function extractAddress(text: string): AddressParts | null {
     const words = stripAccents(rest).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
     // First word must be a name or ordinal ("32e Avenue"), which skips "STOP 12 1234 ..."; street keyword must appear early (first 3 words) and at least one alphabetic name word.
     const keywordAt = words.slice(0, 3).findIndex((w) => STREET_KEYWORDS.has(w));
-    if (!NAME_WORD.test(words[0] ?? '') || keywordAt === -1 || !words.some((w, i) => i !== keywordAt && NAME_WORD.test(w))) continue;
-    const rawAddress = text
+    // Many Montreal streets carry no type, only a direction: "1234 Sherbrooke O", "1234 René-Lévesque Ouest".
+    const dirAt = words.slice(1, 5).findIndex((w) => DIRECTIONS[w] !== undefined);
+    const markerAt = keywordAt !== -1 ? keywordAt : dirAt !== -1 ? dirAt + 1 : -1;
+    if (!NAME_WORD.test(words[0] ?? '') || markerAt === -1 || !words.some((w, i) => i !== markerAt && NAME_WORD.test(w))) continue;
+    let rawAddress = text
       .slice(m.index)
       .replace(/\s+/g, ' ')
       .replace(/[\s,;|-]+$/, '')
       .trim();
+    // Leading unit "Suite 200, 1234 Rue X, City" → "1234 Rue X #200, City" (the form dedup + geocodeQuery expect).
+    const leadingUnit = /(?:#|\b(?:apt|app|appt|unit|suite|ste|bureau|local)\.?)\s*(\d{1,5}[a-z]?)\s*[,;-]?\s*$/i.exec(text.slice(0, m.index));
+    if (!m[1] && leadingUnit) rawAddress = rawAddress.replace(/^([^,]*)/, `$1 #${leadingUnit[1]}`);
     let unit = m[1] ?? null;
     const trailingUnit = /(?:#|\b(?:apt|app|appt|unit|suite|ste|bureau|local)\.?)\s*(\d{1,5}[a-z]?|[a-z])\b(?=\s*(?:,|$))/i.exec(rawAddress);
     if (!unit && trailingUnit) unit = trailingUnit[1] ?? null;

@@ -108,3 +108,12 @@ describe('consolidateStops', () => {
     expect(input[0]!.packageCount).toBe(1);
   });
 });
+
+describe('non-finite coordinates', () => {
+  it('treats NaN coordinates as un-geocoded instead of poisoning ETAs', () => {
+    const r = optimizeRoute([stop('a', 1200, 45.5, -73.7), stop('nan', 630, NaN, NaN)]);
+    expect(r.stops.map((s) => s.id)).toEqual(['nan', 'a']);
+    expect(r.etaMinutes.nan).toBeUndefined();
+    expect(Number.isFinite(r.etaMinutes.a)).toBe(true);
+  });
+});
