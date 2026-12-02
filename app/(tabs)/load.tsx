@@ -123,7 +123,9 @@ export default function LoadScreen() {
           setEditing(null);
         }}
         onSave={async (s) => {
-          await saveStop(s);
+          // New address/commit invalidates the route order; the Route tab then asks to re-optimize.
+          const stale = editing && (s.rawAddress !== editing.rawAddress || s.commitTimeMinutes !== editing.commitTimeMinutes);
+          await saveStop(stale ? { ...s, sequenceNumber: 0 } : s);
           setEditing(null);
           await reload();
         }}

@@ -47,6 +47,12 @@ describe('similarity / dedup', () => {
   it('keeps different suites in the same building separate', () => {
     expect(isSameStop(parseRow('100-2305 Ch. Côte-de-Liesse')!, parseRow('200-2305 Ch. Côte-de-Liesse')!)).toBe(false);
   });
+  it('dedupes Quebec unit-civic form against #unit / Suite forms', () => {
+    const a = parseRow('200-1234 Boul St-Jean, Pointe-Claire 10:30')!;
+    expect(a.normalizedAddress).toBe('1234 boul saint jean unit 200 pointe claire');
+    expect(isSameStop(a, parseRow('1234 Boul. Saint-Jean #200, Pointe-Claire')!)).toBe(true);
+    expect(isSameStop(parseRow('200-1234 Boul St-Jean')!, parseRow('1234 Boul. Saint-Jean Suite 200')!)).toBe(true);
+  });
   it('tolerates OCR typos on rescans and reports only net-new stops', () => {
     const first = mergeCaptured([], [parseRow('1234 Boul. St-Jean 10:30')!]);
     const second = mergeCaptured(first.stops, [parseRow('1234 Boul St-Jeam 2 PKG')!, parseRow('455 Boul. Fénelon EOD')!]);
@@ -67,6 +73,8 @@ describe('parseCommitTime', () => {
     ['EOD', 1200],
     ['17h00', 1020],
     ['10h30', 630],
+    ['20h', 1200],
+    ['17 h', 1020],
     ['12:00 PM', 720],
     ['12:30 AM', 30],
     ['5:00', 1020], // bare early hour is afternoon

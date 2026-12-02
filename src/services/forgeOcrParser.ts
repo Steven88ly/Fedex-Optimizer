@@ -53,8 +53,8 @@ export function groupBlocksIntoRows(blocks: OcrBlock[], deltaY = ROW_DELTA_Y): s
 
 // ---------------------------------------------------------------- commit time
 
-// "10:30", "5:00 PM", "17h00" (Quebec), "8 PM". Hour must not be glued to a preceding digit.
-const TIME_RE = /(?<![\d:])(\d{1,2})\s*(?:[:h]\s*(\d{2}))?\s*([ap])\.?\s*m\b\.?|(?<![\d:])(\d{1,2})\s*[:h]\s*(\d{2})(?!\d)/gi;
+// "10:30", "5:00 PM", "17h00" / "20h" (Quebec), "8 PM". Hour must not be glued to a preceding digit.
+const TIME_RE = /(?<![\d:])(\d{1,2})\s*(?:[:h]\s*(\d{2}))?\s*([ap])\.?\s*m\b\.?|(?<![\d:])(\d{1,2})\s*(?:[:h]\s*(\d{2})(?!\d)|h\b)/gi;
 const EOD_RE = /\b(?:EOD|END\s+OF\s+DAY|FIN\s+DE\s+JOURN[EÉ]E)\b/i;
 
 function matchToMinutes(m: RegExpExecArray): number | null {
@@ -139,6 +139,9 @@ function stripAccents(s: string): string {
  * "St"/"Ste" mean saint/sainte before a name and street/suite as a suffix ("Main St", "Ste 200").
  */
 export function normalizeAddress(raw: string): string {
+  // Quebec unit-civic "200-1234 Rue X, City" → "1234 Rue X #200, City" so it matches the "#200"/"Suite 200" forms.
+  const uc = /^\s*(\d{1,5}[a-z]?)\s*-\s*(\d{1,6}[a-z]?)\s+([^,]*)(.*)$/i.exec(raw);
+  if (uc) raw = `${uc[2]} ${uc[3]} #${uc[1]}${uc[4]}`;
   const tokens = stripAccents(raw)
     .toLowerCase()
     .replace(/#/g, ' unit ')
@@ -193,7 +196,7 @@ function extractAddress(text: string): AddressParts | null {
       .replace(/[\s,;|-]+$/, '')
       .trim();
     let unit = m[1] ?? null;
-    const trailingUnit = /(?:#|\b(?:apt|app|appt|unit|suite|ste|bureau|local)\.?)\s*(\d{1,5}[a-z]?|[a-z])\s*$/i.exec(rawAddress);
+    const trailingUnit = /(?:#|\b(?:apt|app|appt|unit|suite|ste|bureau|local)\.?)\s*(\d{1,5}[a-z]?|[a-z])\b(?=\s*(?:,|$))/i.exec(rawAddress);
     if (!unit && trailingUnit) unit = trailingUnit[1] ?? null;
     return { rawAddress, civicNumber: (m[2] ?? '').toLowerCase(), unit: unit?.toLowerCase() ?? null };
   }

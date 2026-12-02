@@ -16,10 +16,19 @@ export type Fetcher = (url: string, init: { headers: Record<string, string> }) =
 
 const NOMINATIM_GAP_MS = 1100; // Nominatim usage policy: max 1 request/second
 
+/** Drops unit info Nominatim can't parse: "200-1234 Rue X" prefix and "#200" / "Suite 200" / "app. 4" before a comma or the end. */
+export function geocodeQuery(rawAddress: string): string {
+  return rawAddress
+    .replace(/^\s*\d{1,5}[a-z]?\s*-\s*(?=\d)/i, '')
+    .replace(/\s*(?:#|\b(?:apt|app|appt|unit|suite|ste|bureau|local)\.?)\s*\d{1,5}[a-z]?\b(?=\s*(?:,|$))/gi, '')
+    .trim();
+}
+
 /** Single lookup against Nominatim, bounded to the Montreal viewbox. Returns null when not found or out of bounds. */
 export async function geocodeOnline(rawAddress: string, fetcher: Fetcher = fetch): Promise<LatLng | null> {
   const { west, north, east, south } = MONTREAL_BOUNDS;
-  const q = /montr[eé]al|qc|qu[eé]bec/i.test(rawAddress) ? rawAddress : `${rawAddress}, QC, Canada`;
+  const street = geocodeQuery(rawAddress);
+  const q = /montr[eé]al|qc|qu[eé]bec/i.test(street) ? street : `${street}, QC, Canada`;
   const url =
     'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=ca&bounded=1' +
     `&viewbox=${west},${north},${east},${south}&q=${encodeURIComponent(q)}`;

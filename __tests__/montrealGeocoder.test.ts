@@ -1,4 +1,4 @@
-import { geocodeBatch, GeocodeCache, inMontreal } from '../src/services/montrealGeocoder';
+import { geocodeBatch, GeocodeCache, geocodeQuery, inMontreal } from '../src/services/montrealGeocoder';
 
 const memCache = (): GeocodeCache & { store: Map<string, { latitude: number; longitude: number }> } => {
   const store = new Map();
@@ -45,4 +45,11 @@ describe('geocodeBatch', () => {
 it('inMontreal bounds', () => {
   expect(inMontreal({ latitude: 45.4695, longitude: -73.7449 })).toBe(true);
   expect(inMontreal({ latitude: 45.3, longitude: -73.7 })).toBe(false);
+});
+
+it('geocodeQuery strips unit info Nominatim cannot parse', () => {
+  expect(geocodeQuery('200-1234 Boul St-Jean, Pointe-Claire')).toBe('1234 Boul St-Jean, Pointe-Claire');
+  expect(geocodeQuery('1234 Boul. Saint-Jean Suite 200')).toBe('1234 Boul. Saint-Jean');
+  expect(geocodeQuery('1500 Rue Ste-Catherine O. app. 4, Montréal')).toBe('1500 Rue Ste-Catherine O., Montréal');
+  expect(geocodeQuery('3500 Place Ste-Foy')).toBe('3500 Place Ste-Foy');
 });
