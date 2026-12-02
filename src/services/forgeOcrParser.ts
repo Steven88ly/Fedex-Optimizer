@@ -234,7 +234,7 @@ const CITY_RE = new RegExp(
     ")(?=[\\s,]|$)",
   'i',
 );
-const NOT_A_STREET = /^(?:stops?|packages?|parcels?|items?|of|sur)\b/i;
+const NOT_A_STREET = /^(?:stops?|packages?|parcels?|items?|of|sur|box(?:es)?|kgs?|lbs?|envelopes?|enveloppes?|signatures?|total|remaining|restants?)\b/i;
 
 /**
  * Forge often drops the type ("1234 Hymus, Pointe-Claire"). Accept 1–3 letter-only words then a column
@@ -248,10 +248,13 @@ function typelessStreetRest(before: string, rest: string): string | null {
   const words = rest.trim().split(/\s+/);
   for (let n = 1; n <= 3 && n < words.length; n++) {
     const name = words.slice(0, n).join(' ');
-    if (!/^[a-zà-ÿ'’.\s-]+$/i.test(name) || NOT_A_STREET.test(name)) return null;
+    if (!/^[a-zà-ÿ'’.\s-]+$/i.test(name) || NOT_A_STREET.test(name)) break;
     const city = words.slice(n).join(' ');
     if (CITY_RE.test(stripAccents(city))) return ` ${name}, ${city}`;
   }
+  // Row is only "1234 Hymus" (+ postal code): one name word, optional French article. Not a city ("12 Dorval" is a stop label) or a direction ("Zone 4 Ouest").
+  const bare = /^\s+(?:(?:de|du|des|de\s+la)\s+)?([a-zà-ÿ'’.-]+)\s*(?:[a-z]\d[a-z]\s?-?\d[a-z]\d)?[\s.]*$/i.exec(rest);
+  if (bare && !NOT_A_STREET.test(bare[1]!) && !CITY_RE.test(stripAccents(bare[1]!)) && !DIRECTIONS[bare[1]!.toLowerCase()]) return rest;
   return null;
 }
 
@@ -284,8 +287,9 @@ function extractAddress(text: string): AddressParts | null {
       // Column separators ("Hymus · Pointe-Claire · ·") become commas only here: before extraction a
       // "#12 ·" stop number must not look like the "Suite 200, 1234 Rue X" leading unit.
       .replace(/\s*[·•|]\s*/g, ', ')
+      .replace(/\s*\(\s*\)/g, '') // "(midi)" after the time is stripped
       .replace(/(\s*,)+/g, ',')
-      .replace(/[\s,;|-]+$/, '')
+      .replace(/[\s,;|.-]+$/, '')
       .trim();
     // Leading unit "Suite 200, 1234 Rue X, City" → "1234 Rue X #200, City" (the form dedup + geocodeQuery expect).
     const leadingUnit = /(?:#|\b(?:apt|app|appt|unit|suite|ste|bureau|local)\.?)\s*(\d{1,5}[a-z]?)\s*[,;-]?\s*$/i.exec(text.slice(0, m.index));
@@ -360,13 +364,16 @@ type Dedupable = Pick<ParsedStop, 'normalizedAddress' | 'civicNumber' | 'unit'>;
  */
 export function isSameStop(a: Dedupable, b: Dedupable): boolean {
   if (a.civicNumber !== b.civicNumber || a.unit !== b.unit) return false;
-  if (similarity(a.normalizedAddress, b.normalizedAddress) >= DEDUP_SIMILARITY) return true;
+  if (keysMatch(a.normalizedAddress, b.normalizedAddress)) return true;
   // A frame that dropped the type ("555 Lakeshore, Dorval") is the typed scan ("555 Lakeshore Rd"); relaxed only when exactly one side is typeless.
   const ta = withoutTypes(a.normalizedAddress), tb = withoutTypes(b.normalizedAddress);
-  return (ta === a.normalizedAddress) !== (tb === b.normalizedAddress) && similarity(ta, tb) >= DEDUP_SIMILARITY;
+  return (ta === a.normalizedAddress) !== (tb === b.normalizedAddress) && keysMatch(ta, tb);
 }
 
 const withoutTypes = (key: string) => key.split(' ').filter((t) => !TYPE_VALUES.has(t)).join(' ');
+// A frame that cut off the city ("1234 boul hymus" vs "… pointe claire"). Only a known city: "saint jean" ≠ "saint jean baptiste", Est ≠ Ouest.
+const cityCut = (s: string, l: string) => l.startsWith(s + ' ') && s.includes(' ') && CITY_RE.test(l.slice(s.length + 1));
+const keysMatch = (a: string, b: string) => similarity(a, b) >= DEDUP_SIMILARITY || cityCut(a, b) || cityCut(b, a);
 
 /**
  * Merges newly scanned stops into the captured list. Returns only net-new stops in `added`

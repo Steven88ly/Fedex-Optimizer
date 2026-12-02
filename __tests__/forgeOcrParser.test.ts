@@ -387,3 +387,33 @@ describe('typed vs typeless dedup', () => {
     expect(isSameStop(k('12 Rue Elm'), k('12 Boul Elm'))).toBe(false);
   });
 });
+
+describe('bare typeless street (no type, no city)', () => {
+  it.each([
+    ['1234 Hymus', 1200],
+    ['1234 Hymus 10h30', 630],
+    ['1234 Hymus midi', 720],
+    ['1234 Hymus 12 noon', 720],
+    ['1234 Hymus Midi.', 720],
+    ['1234 Hymus H9R 1A1', 1200],
+  ])('%s', (row, commit) => expect(parseRow(row)).toMatchObject({ normalizedAddress: '1234 hymus', civicNumber: '1234', commitTimeMinutes: commit }));
+  it.each(['1 Box', '12 Kg', '2 Lbs', '3 Envelopes', '1 Signature', '100 Total', 'Page 1', 'Seq 12 Dorval', 'Route 25', '12 Dorval', '25 Stops', 'Zone 4 Ouest', '25 Remaining', '12 Restants', '1234 Hymus Toronto'])(
+    'still rejects %s',
+    (row) => expect(parseRow(row)).toBeNull(),
+  );
+  it('drops empty parentheses left by a stripped "(midi)"', () => {
+    expect(parseRow('1234 Boul St-Jean (midi)')).toMatchObject({ rawAddress: '1234 Boul St-Jean', commitTimeMinutes: 720 });
+  });
+});
+
+describe('frame that cut off the city', () => {
+  const k = (raw: string) => parseRow(raw)!;
+  it('merges with the full scan', () => {
+    expect(isSameStop(k('1234 Boul Hymus'), k('1234 Boul Hymus, Pointe-Claire'))).toBe(true);
+    expect(isSameStop(k('1234 Hymus'), k('1234 Boul. Hymus, Pointe-Claire'))).toBe(true);
+  });
+  it('never merges a longer street name or a direction', () => {
+    expect(isSameStop(k('1234 Boul St-Jean'), k('1234 Boul St-Jean-Baptiste'))).toBe(false);
+    expect(isSameStop(k('1234 Sherbrooke'), k('1234 Sherbrooke O'))).toBe(false);
+  });
+});
