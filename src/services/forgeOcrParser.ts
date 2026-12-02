@@ -143,6 +143,8 @@ function stripAccents(s: string): string {
  * "St"/"Ste" mean saint/sainte before a name and street/suite as a suffix ("Main St", "Ste 200").
  */
 export function normalizeAddress(raw: string): string {
+  // French "1234, rue X": a civic comma would end the street before it starts (and block the postfix-type move).
+  raw = raw.replace(/^(\s*(?:\d{1,5}[a-z]?\s*-\s*)?\d{1,6}[a-z]?)\s*,/i, '$1');
   // Quebec unit-civic "200-1234 Rue X, City" → "1234 Rue X #200, City" so it matches the "#200"/"Suite 200" forms.
   raw = raw.replace(/^(\s*\d{1,6})\s*-\s*([a-z])\b/i, '$1$2'); // civic suffix "1234-A Rue" = "1234A Rue"
   const uc = /^\s*(\d{1,5}[a-z]?)\s*-\s*(\d{1,6}[a-z]?)\s+([^,]*)(.*)$/i.exec(raw);
@@ -220,6 +222,7 @@ function extractAddress(text: string): AddressParts | null {
     if (!NAME_WORD.test(words[0] ?? '') || markerAt === -1 || !words.some((w, i) => i !== markerAt && NAME_WORD.test(w))) continue;
     let rawAddress = text
       .slice(m.index)
+      .replace(/^([^\s,]+)\s*,/, '$1') // "1234, rue X" → "1234 rue X" so a leading unit lands after the street
       .replace(/\s+/g, ' ')
       // Column separators ("Hymus · Pointe-Claire · ·") become commas only here: before extraction a
       // "#12 ·" stop number must not look like the "Suite 200, 1234 Rue X" leading unit.
@@ -244,7 +247,8 @@ export function parseRow(row: string): ParsedStop | null {
   // Strip times, EOD and tracking numbers before counting packages ("10:30 x 3" must not read as 30),
   // then strip the count too before address extraction.
   let cleaned = row;
-  for (const t of findTimes(row).reverse()) cleaned = cleaned.slice(0, t.start) + ' ' + cleaned.slice(t.end);
+  // A connector right before the time ("Kirkland à 10h30", "@ 17:00") goes with it; never a bare "a" (could be unit A).
+  for (const t of findTimes(row).reverse()) cleaned = cleaned.slice(0, t.start).replace(/(?:^|\s)(?:à|@)\s*$/i, '') + ' ' + cleaned.slice(t.end);
   cleaned = cleaned.replace(new RegExp(EOD_RE.source, 'gi'), ' ').replace(/\b\d{8,}\b/g, ' ');
   const packageCount = parsePackageCount(cleaned);
   cleaned = cleaned

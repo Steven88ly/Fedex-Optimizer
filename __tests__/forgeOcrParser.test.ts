@@ -254,3 +254,22 @@ describe('iteration 5 edge cases', () => {
     expect(normalizeAddress('5800 Cavendish Côte-Saint-Luc')).toBe('5800 cavendish cote saint luc');
   });
 });
+
+describe('French civic comma and time connectors', () => {
+  it('dedups "1234, St-Jean Blvd" against "1234 Boul. St-Jean"', () => {
+    expect(isSameStop(parseRow('1234, St-Jean Blvd, Pointe-Claire')!, parseRow('1234 Boul. St-Jean, Pointe-Claire')!)).toBe(true);
+  });
+  it('handles a civic comma in unit-civic and leading-unit forms', () => {
+    expect(parseRow('200-1234, Boul Hymus')!.normalizedAddress).toBe('1234 boul hymus unit 200');
+    expect(parseRow('Suite 200, 1234, St-Jean Blvd, Pointe-Claire')!.rawAddress).toBe('1234 St-Jean Blvd #200, Pointe-Claire');
+  });
+  it('drops "à" / "@" before a commit time but keeps a unit letter A', () => {
+    const p = parseRow('1234 Boul. Saint-Charles, Kirkland à 10h30')!;
+    expect(p.rawAddress).toBe('1234 Boul. Saint-Charles, Kirkland');
+    expect(p.commitTimeMinutes).toBe(630);
+    expect(parseRow('1234 Boul. Saint-Charles @ 17:00')!.rawAddress).toBe('1234 Boul. Saint-Charles');
+    const a = parseRow('1234 Rue X app A 10:30')!;
+    expect(a.unit).toBe('a');
+    expect(a.commitTimeMinutes).toBe(630);
+  });
+});
