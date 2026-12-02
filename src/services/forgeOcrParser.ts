@@ -361,7 +361,7 @@ type Dedupable = Pick<ParsedStop, 'normalizedAddress' | 'civicNumber' | 'unit'>;
 export function isSameStop(a: Dedupable, b: Dedupable): boolean {
   if (a.civicNumber !== b.civicNumber || a.unit !== b.unit) return false;
   if (similarity(a.normalizedAddress, b.normalizedAddress) >= DEDUP_SIMILARITY) return true;
-  // A frame that dropped the type ("555 Lakeshore, Dorval") is the typed scan ("555 Lakeshore Rd"); two different types never merge.
+  // A frame that dropped the type ("555 Lakeshore, Dorval") is the typed scan ("555 Lakeshore Rd"); relaxed only when exactly one side is typeless.
   const ta = withoutTypes(a.normalizedAddress), tb = withoutTypes(b.normalizedAddress);
   return (ta === a.normalizedAddress) !== (tb === b.normalizedAddress) && similarity(ta, tb) >= DEDUP_SIMILARITY;
 }
