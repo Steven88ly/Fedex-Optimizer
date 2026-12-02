@@ -1,0 +1,7 @@
+{
+  "plugins": [
+    "expo-router",
+    "expo-sqlite",
+    "expo-status-bar"
+  ]
+}

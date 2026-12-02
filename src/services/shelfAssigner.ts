@@ -1,0 +1,38 @@
+import { RouteStop, ShelfZone } from '../types/models';
+import { normalizeAddress } from './forgeOcrParser';
+
+export const SEQUENTIAL_ZONES: readonly ShelfZone[] = [
+  'Front-Left Shelf',
+  'Front-Right Shelf',
+  'Mid-Left Shelf',
+  'Mid-Right Shelf',
+  'Rear-Left Shelf',
+];
+export const ALL_ZONES: readonly ShelfZone[] = [...SEQUENTIAL_ZONES, 'Rear-Floor'];
+
+/**
+ * Assigns zones by route order: non-oversized stops are split into 5 even ~20% bands;
+ * oversized stops always go to Rear-Floor and don't consume a shelf band.
+ */
+export function assignShelves(stops: RouteStop[]): RouteStop[] {
+  const sorted = [...stops].sort((a, b) => a.sequenceNumber - b.sequenceNumber);
+  const n = sorted.filter((s) => !s.isOversized).length;
+  let i = 0;
+  return sorted.map((s) => ({
+    ...s,
+    shelfZone: s.isOversized ? 'Rear-Floor' : SEQUENTIAL_ZONES[Math.floor((i++ * SEQUENTIAL_ZONES.length) / n)]!,
+  }));
+}
+
+/** Load checklist search: matches stop number, raw address or normalized address (accent/abbrev-insensitive). */
+export function filterChecklist(stops: RouteStop[], query: string): RouteStop[] {
+  const q = query.trim();
+  if (!q) return stops;
+  if (/^#?\d+$/.test(q)) {
+    const n = Number(q.replace('#', ''));
+    return stops.filter((s) => s.sequenceNumber === n || s.rawAddress.includes(q));
+  }
+  const nq = normalizeAddress(q);
+  const lq = q.toLowerCase();
+  return stops.filter((s) => s.normalizedAddress.includes(nq) || s.rawAddress.toLowerCase().includes(lq) || s.shelfZone.toLowerCase().includes(lq));
+}

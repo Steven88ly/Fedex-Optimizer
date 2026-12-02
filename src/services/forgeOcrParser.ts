@@ -1,0 +1,292 @@
+import { DEFAULT_COMMIT_MINUTES } from '../types/models';
+
+/** One OCR text block. Coordinates are normalized to 0..1 of the frame. */
+export interface OcrBlock {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ParsedStop {
+  rawAddress: string;
+  normalizedAddress: string;
+  civicNumber: string;
+  unit: string | null;
+  commitTimeMinutes: number;
+  packageCount: number;
+}
+
+export const ROW_DELTA_Y = 0.04;
+export const DEDUP_SIMILARITY = 0.85;
+
+// ---------------------------------------------------------------- row grouping
+
+/**
+ * Groups blocks into rows by vertical centre. Each block is compared to the row's running
+ * mean (not the previous block) so slow drift across a tilted screen can't chain rows together.
+ */
+export function groupBlocksIntoRows(blocks: OcrBlock[], deltaY = ROW_DELTA_Y): string[] {
+  const sorted = blocks
+    .filter((b) => b.text.trim().length > 0)
+    .map((b) => ({ ...b, cy: b.y + b.height / 2 }))
+    .sort((a, b) => a.cy - b.cy);
+
+  const rows: { meanY: number; items: typeof sorted }[] = [];
+  for (const b of sorted) {
+    const row = rows[rows.length - 1];
+    if (row && Math.abs(b.cy - row.meanY) < deltaY) {
+      row.items.push(b);
+      row.meanY = row.items.reduce((s, i) => s + i.cy, 0) / row.items.length;
+    } else {
+      rows.push({ meanY: b.cy, items: [b] });
+    }
+  }
+  return rows.map((r) =>
+    r.items
+      .sort((a, b) => a.x - b.x)
+      .map((i) => i.text.trim())
+      .join(' '),
+  );
+}
+
+// ---------------------------------------------------------------- commit time
+
+// "10:30", "5:00 PM", "17h00" (Quebec), "8 PM". Hour must not be glued to a preceding digit.
+const TIME_RE = /(?<![\d:])(\d{1,2})\s*(?:[:h]\s*(\d{2}))?\s*([ap])\.?\s*m\b\.?|(?<![\d:])(\d{1,2})\s*[:h]\s*(\d{2})(?!\d)/gi;
+const EOD_RE = /\b(?:EOD|END\s+OF\s+DAY|FIN\s+DE\s+JOURN[EÉ]E)\b/i;
+
+function matchToMinutes(m: RegExpExecArray): number | null {
+  const meridiem = m[3]?.toLowerCase();
+  let h = Number(meridiem ? m[1] : m[4]);
+  const min = Number((meridiem ? m[2] : m[5]) ?? 0);
+  if (min > 59) return null;
+  if (meridiem) {
+    if (h < 1 || h > 12) return null;
+    h = (h % 12) + (meridiem === 'p' ? 12 : 0);
+  } else {
+    if (h > 23) return null;
+    // Forge shows 24h times; a bare 1:00–7:59 can only be an afternoon/evening commit for a courier.
+    if (h >= 1 && h < 8) h += 12;
+  }
+  return h * 60 + min;
+}
+
+/** Returns all commit-time matches with their spans (used to strip them from the address). */
+function findTimes(text: string): { minutes: number; start: number; end: number }[] {
+  const out: { minutes: number; start: number; end: number }[] = [];
+  TIME_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = TIME_RE.exec(text))) {
+    const minutes = matchToMinutes(m);
+    if (minutes != null) out.push({ minutes, start: m.index, end: m.index + m[0].length });
+  }
+  return out;
+}
+
+/** Commit time in minutes from midnight. Missing or EOD → 20:00 (1200). Earliest wins if several. */
+export function parseCommitTime(text: string): number {
+  if (EOD_RE.test(text)) return DEFAULT_COMMIT_MINUTES;
+  const times = findTimes(text);
+  return times.length ? Math.min(...times.map((t) => t.minutes)) : DEFAULT_COMMIT_MINUTES;
+}
+
+// ---------------------------------------------------------------- package count
+
+const PKG_RE = /\b(\d{1,3})\s*(?:pkgs?|pcs?|pieces?|pi[eè]ces?|colis|x)\b|\b(?:pkgs?|pcs|qty|colis)\s*[:#]?\s*(\d{1,3})\b|\bx\s*(\d{1,3})\b/i;
+
+export function parsePackageCount(text: string): number {
+  const m = PKG_RE.exec(text);
+  const n = m ? Number(m[1] ?? m[2] ?? m[3]) : 1;
+  return n >= 1 ? n : 1;
+}
+
+// ---------------------------------------------------------------- address normalization
+
+const STREET_TYPES: Record<string, string> = {
+  boul: 'boul', boulevard: 'boul', blvd: 'boul', bd: 'boul', bl: 'boul',
+  rue: 'rue',
+  ave: 'ave', av: 'ave', avenue: 'ave',
+  ch: 'ch', chemin: 'ch',
+  pl: 'place', place: 'place',
+  aut: 'aut', autoroute: 'aut',
+  cote: 'cote',
+  street: 'street',
+  rd: 'road', road: 'road',
+  dr: 'drive', drive: 'drive',
+  cr: 'cres', cres: 'cres', crescent: 'cres', croissant: 'cres', crois: 'cres',
+  mtee: 'montee', montee: 'montee',
+  prom: 'promenade', promenade: 'promenade',
+  rang: 'rang', terrasse: 'terrasse', impasse: 'impasse', allee: 'allee',
+  // 'st' and 'ste' are context dependent; handled in normalizeAddress.
+};
+const UNIT_WORDS = new Set(['apt', 'app', 'appt', 'appartement', 'unit', 'unite', 'suite', 'bureau', 'local', 'porte']);
+const DIRECTIONS: Record<string, string> = {
+  n: 'nord', nord: 'nord', north: 'nord',
+  s: 'sud', sud: 'sud', south: 'sud',
+  e: 'est', est: 'est', east: 'est',
+  o: 'ouest', ouest: 'ouest', w: 'ouest', west: 'ouest',
+};
+
+function stripAccents(s: string): string {
+  return s.normalize('NFD').replace(/[̀-ͯ]/g, '');
+}
+
+/**
+ * Canonical comparable form: lowercase, accent/punctuation-free, abbreviations standardized.
+ * "St"/"Ste" mean saint/sainte before a name and street/suite as a suffix ("Main St", "Ste 200").
+ */
+export function normalizeAddress(raw: string): string {
+  const tokens = stripAccents(raw)
+    .toLowerCase()
+    .replace(/#/g, ' unit ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean)
+    // "Ste 200" = suite; rewrite first so a preceding "St" sees a unit marker.
+    .map((t, i, a) => (t === 'ste' && /^\d/.test(a[i + 1] ?? '') ? 'unit' : t));
+
+  const out: string[] = [];
+  tokens.forEach((t, i) => {
+    const next = tokens[i + 1];
+    const isEndOrUnit = next === undefined || UNIT_WORDS.has(next) || next === 'unit';
+    if (t === 'st') out.push(isEndOrUnit && i > 1 ? 'street' : 'saint');
+    else if (t === 'ste') out.push(isEndOrUnit && i > 1 ? 'unit' : 'sainte');
+    else if (UNIT_WORDS.has(t)) out.push('unit');
+    else if (STREET_TYPES[t]) out.push(STREET_TYPES[t]);
+    // Directions only as trailing suffix ("Sherbrooke O") so we don't rewrite initials mid-name.
+    else if (DIRECTIONS[t] && i > 1 && (next === undefined || UNIT_WORDS.has(next))) out.push(DIRECTIONS[t]);
+    else out.push(t);
+  });
+  return out.join(' ');
+}
+
+// ---------------------------------------------------------------- address extraction
+
+const STREET_KEYWORDS = new Set([...Object.keys(STREET_TYPES), 'st', 'ste', 'saint', 'sainte']);
+// Quebec "unit-civic" form: "200-1234 Rue X"; plain civic "1234A Rue X".
+const CIVIC_RE = /(?<![\d:])(?:(\d{1,5}[a-z]?)\s*-\s*)?(\d{1,6}[a-z]?)\b(?!\s*[:h]\d)/gi;
+
+const NAME_WORD = /^(?:[a-z]|\d+(?:e|er|re|eme|ieme|st|nd|rd|th)$)/;
+
+interface AddressParts {
+  rawAddress: string;
+  civicNumber: string;
+  unit: string | null;
+}
+
+function extractAddress(text: string): AddressParts | null {
+  CIVIC_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = CIVIC_RE.exec(text))) {
+    const rest = text.slice(m.index + m[0].length);
+    const words = stripAccents(rest).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    // First word must be a name or ordinal ("32e Avenue"), which skips "STOP 12 1234 ..."; street keyword must appear early (first 3 words) and at least one alphabetic name word.
+    const keywordAt = words.slice(0, 3).findIndex((w) => STREET_KEYWORDS.has(w));
+    if (!NAME_WORD.test(words[0] ?? '') || keywordAt === -1 || !words.some((w, i) => i !== keywordAt && NAME_WORD.test(w))) continue;
+    const rawAddress = text
+      .slice(m.index)
+      .replace(/\s+/g, ' ')
+      .replace(/[\s,;|-]+$/, '')
+      .trim();
+    let unit = m[1] ?? null;
+    const trailingUnit = /(?:#|\b(?:apt|app|appt|unit|suite|ste|bureau|local)\.?)\s*(\d{1,5}[a-z]?|[a-z])\s*$/i.exec(rawAddress);
+    if (!unit && trailingUnit) unit = trailingUnit[1] ?? null;
+    return { rawAddress, civicNumber: (m[2] ?? '').toLowerCase(), unit: unit?.toLowerCase() ?? null };
+  }
+  return null;
+}
+
+/** Parses one reconstructed manifest row. Returns null for headers/noise without an address. */
+export function parseRow(row: string): ParsedStop | null {
+  const commitTimeMinutes = parseCommitTime(row);
+  const packageCount = parsePackageCount(row);
+  // Strip times, EOD, package counts and long tracking numbers before address extraction.
+  let cleaned = row;
+  for (const t of findTimes(row).reverse()) cleaned = cleaned.slice(0, t.start) + ' ' + cleaned.slice(t.end);
+  cleaned = cleaned
+    .replace(new RegExp(EOD_RE.source, 'gi'), ' ')
+    .replace(new RegExp(PKG_RE.source, 'gi'), ' ')
+    .replace(/\b\d{8,}\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const addr = extractAddress(cleaned);
+  if (!addr) return null;
+  return {
+    ...addr,
+    normalizedAddress: normalizeAddress(addr.rawAddress),
+    commitTimeMinutes,
+    packageCount,
+  };
+}
+
+/** Text-paste path (e.g. iOS Live Text copy of the Forge screen): one row per line. */
+export function parseManifestText(text: string): ParsedStop[] {
+  return dedupeStops(text.split(/\r?\n/).map(parseRow).filter((s): s is ParsedStop => s !== null));
+}
+
+export function parseOcrBlocks(blocks: OcrBlock[]): ParsedStop[] {
+  return dedupeStops(groupBlocksIntoRows(blocks).map(parseRow).filter((s): s is ParsedStop => s !== null));
+}
+
+// ---------------------------------------------------------------- dedup
+
+export function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length]!;
+}
+
+export function similarity(a: string, b: string): number {
+  const max = Math.max(a.length, b.length);
+  return max === 0 ? 1 : 1 - levenshtein(a, b) / max;
+}
+
+type Dedupable = Pick<ParsedStop, 'normalizedAddress' | 'civicNumber' | 'unit'>;
+
+/**
+ * Same stop iff civic number and unit match exactly AND the normalized text is ≥ 0.85 similar.
+ * Without the exact civic gate "1234 Boul X" and "1236 Boul X" would merge (similarity ≈ 0.94).
+ */
+export function isSameStop(a: Dedupable, b: Dedupable): boolean {
+  return a.civicNumber === b.civicNumber && a.unit === b.unit && similarity(a.normalizedAddress, b.normalizedAddress) >= DEDUP_SIMILARITY;
+}
+
+/**
+ * Merges newly scanned stops into the captured list. Returns only net-new stops in `added`
+ * (drives haptics + badge). A re-scan of an existing stop keeps the earlier commit time and
+ * the larger package count (OCR may have missed the count on a partial frame).
+ */
+export function mergeCaptured<T extends ParsedStop>(existing: T[], incoming: T[]): { stops: T[]; added: T[] } {
+  const stops = [...existing];
+  const added: T[] = [];
+  for (const s of incoming) {
+    const idx = stops.findIndex((e) => isSameStop(e, s));
+    if (idx === -1) {
+      stops.push(s);
+      added.push(s);
+    } else {
+      const e = stops[idx]!;
+      stops[idx] = {
+        ...e,
+        commitTimeMinutes: Math.min(e.commitTimeMinutes, s.commitTimeMinutes),
+        packageCount: Math.max(e.packageCount, s.packageCount),
+      };
+    }
+  }
+  return { stops, added };
+}
+
+export function dedupeStops<T extends ParsedStop>(stops: T[]): T[] {
+  return mergeCaptured<T>([], stops).stops;
+}

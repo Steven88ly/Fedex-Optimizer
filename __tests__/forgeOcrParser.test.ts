@@ -1,0 +1,144 @@
+import {
+  groupBlocksIntoRows,
+  isSameStop,
+  mergeCaptured,
+  normalizeAddress,
+  OcrBlock,
+  parseCommitTime,
+  parseManifestText,
+  parsePackageCount,
+  parseRow,
+  similarity,
+} from '../src/services/forgeOcrParser';
+
+describe('normalizeAddress', () => {
+  it('treats St-Jean and Saint-Jean / Boul. and Boul identically', () => {
+    expect(normalizeAddress('1234 Boul. St-Jean')).toBe(normalizeAddress('1234 Boul Saint-Jean'));
+    expect(normalizeAddress('1234 Blvd Saint Jean')).toBe('1234 boul saint jean');
+  });
+  it('strips accents and handles Ste = sainte vs suite', () => {
+    expect(normalizeAddress('20 Côte-Sainte-Catherine')).toBe('20 cote sainte catherine');
+    expect(normalizeAddress('20 Ch. Ste-Marie')).toBe('20 ch sainte marie');
+    expect(normalizeAddress('100 Main St Ste 200')).toBe('100 main street unit 200');
+  });
+  it('reads trailing St as street, leading St as saint', () => {
+    expect(normalizeAddress('55 Main St')).toBe('55 main street');
+    expect(normalizeAddress('55 St Laurent')).toBe('55 saint laurent');
+  });
+  it('standardizes directions only as suffix', () => {
+    expect(normalizeAddress('7777 Boul. Henri-Bourassa O')).toBe('7777 boul henri bourassa ouest');
+  });
+});
+
+describe('similarity / dedup', () => {
+  it('matches the spec example as one stop', () => {
+    const a = parseRow('1234 Boul. St-Jean')!;
+    const b = parseRow('1234 Boul Saint-Jean')!;
+    expect(similarity(a.normalizedAddress, b.normalizedAddress)).toBeGreaterThanOrEqual(0.85);
+    expect(isSameStop(a, b)).toBe(true);
+  });
+  it('never merges different civic numbers even when text is ~identical', () => {
+    const a = parseRow('1234 Boul. St-Jean')!;
+    const b = parseRow('1236 Boul. St-Jean')!;
+    expect(similarity(a.normalizedAddress, b.normalizedAddress)).toBeGreaterThan(0.85);
+    expect(isSameStop(a, b)).toBe(false);
+  });
+  it('keeps different suites in the same building separate', () => {
+    expect(isSameStop(parseRow('100-2305 Ch. Côte-de-Liesse')!, parseRow('200-2305 Ch. Côte-de-Liesse')!)).toBe(false);
+  });
+  it('tolerates OCR typos on rescans and reports only net-new stops', () => {
+    const first = mergeCaptured([], [parseRow('1234 Boul. St-Jean 10:30')!]);
+    const second = mergeCaptured(first.stops, [parseRow('1234 Boul St-Jeam 2 PKG')!, parseRow('455 Boul. Fénelon EOD')!]);
+    expect(second.added).toHaveLength(1);
+    expect(second.stops).toHaveLength(2);
+    expect(second.stops[0]).toMatchObject({ commitTimeMinutes: 630, packageCount: 2 });
+  });
+});
+
+describe('parseCommitTime', () => {
+  it.each([
+    ['10:30', 630],
+    ['12:00', 720],
+    ['5:00 PM', 1020],
+    ['17:00', 1020],
+    ['8:00 PM', 1200],
+    ['20:00', 1200],
+    ['EOD', 1200],
+    ['17h00', 1020],
+    ['10h30', 630],
+    ['12:00 PM', 720],
+    ['12:30 AM', 30],
+    ['5:00', 1020], // bare early hour is afternoon
+    ['no time here', 1200],
+    ['99:99', 1200],
+  ])('%s → %d', (text, expected) => expect(parseCommitTime(text)).toBe(expected));
+});
+
+describe('parsePackageCount', () => {
+  it.each([
+    ['3 PKGS', 3],
+    ['Pkg: 4', 4],
+    ['2 colis', 2],
+    ['x5', 5],
+    ['nothing', 1],
+    ['0 pkg', 1],
+  ])('%s → %d', (text, expected) => expect(parsePackageCount(text)).toBe(expected));
+});
+
+describe('parseRow', () => {
+  it('extracts address, time and count from a full Forge row', () => {
+    expect(parseRow('794512345678 1234 Boul. St-Jean, Pointe-Claire 10:30 2 PKG')).toMatchObject({
+      rawAddress: '1234 Boul. St-Jean, Pointe-Claire',
+      civicNumber: '1234',
+      unit: null,
+      commitTimeMinutes: 630,
+      packageCount: 2,
+    });
+  });
+  it('parses Quebec unit-civic form and trailing units', () => {
+    expect(parseRow('200-2305 Ch. de la Côte-de-Liesse 17:00')).toMatchObject({ civicNumber: '2305', unit: '200' });
+    expect(parseRow('100 Main St Apt 4B')).toMatchObject({ civicNumber: '100', unit: '4b' });
+    expect(parseRow('1234 Rue Ste Foy')).toMatchObject({ unit: null });
+  });
+  it('skips stop-number prefixes and accepts numbered avenues', () => {
+    expect(parseRow('STOP 12 1234 Boul St-Jean')?.civicNumber).toBe('1234');
+    expect(parseRow('1201 32e Avenue, Lachine')?.civicNumber).toBe('1201');
+  });
+  it('does not take the commit time for a civic number', () => {
+    expect(parseRow('10:30 455 Boul. Fénelon')).toMatchObject({ civicNumber: '455', commitTimeMinutes: 630 });
+  });
+  it('rejects headers and noise', () => {
+    expect(parseRow('Stop 12 of 40')).toBeNull();
+    expect(parseRow('Manifest 2026-12-02')).toBeNull();
+    expect(parseRow('')).toBeNull();
+  });
+});
+
+describe('groupBlocksIntoRows', () => {
+  const b = (text: string, x: number, y: number): OcrBlock => ({ text, x, y, width: 0.2, height: 0.03 });
+
+  it('groups noisy boxes into rows ordered left to right', () => {
+    const rows = groupBlocksIntoRows([
+      b('10:30', 0.7, 0.101),
+      b('1234 Boul. St-Jean', 0.05, 0.1),
+      b('2 PKG', 0.85, 0.112),
+      b('455 Boul. Fénelon', 0.05, 0.2),
+      b('EOD', 0.7, 0.215),
+    ]);
+    expect(rows).toEqual(['1234 Boul. St-Jean 10:30 2 PKG', '455 Boul. Fénelon EOD']);
+  });
+  it('does not chain a slow drift into one giant row', () => {
+    const blocks = Array.from({ length: 10 }, (_, i) => b(`w${i}`, i * 0.1, 0.1 + i * 0.015));
+    expect(groupBlocksIntoRows(blocks).length).toBeGreaterThan(1);
+  });
+  it('ignores empty blocks', () => {
+    expect(groupBlocksIntoRows([b('  ', 0, 0), b('A', 0, 0.5)])).toEqual(['A']);
+  });
+});
+
+describe('parseManifestText', () => {
+  it('parses pasted Live Text, dropping headers and duplicates', () => {
+    const stops = parseManifestText(['FORGE MANIFEST', '1234 Boul. St-Jean 10:30', '1234 Boul Saint-Jean 10:30', '455 Boul. Fénelon EOD'].join('\n'));
+    expect(stops.map((s) => s.civicNumber)).toEqual(['1234', '455']);
+  });
+});
