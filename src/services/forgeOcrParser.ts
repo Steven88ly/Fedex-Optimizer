@@ -181,7 +181,8 @@ export function normalizeAddress(raw: string): string {
     let end = out.findIndex((t, i) => i > 0 && (t === ',' || t === 'unit'));
     if (end === -1) end = out.length;
     if (end > 3 && Object.values(DIRECTIONS).includes(out[end - 1]!)) end--;
-    if (end > 2 && !TYPE_VALUES.has(out[1]!) && out[end - 1] !== 'street' && TYPE_VALUES.has(out[end - 1]!)) out.splice(1, 0, ...out.splice(end - 1, 1));
+    // Ordinals ("32e Avenue") are always written type-last; moving them would only churn keys.
+    if (end > 2 && !/^\d/.test(out[1]!) && !TYPE_VALUES.has(out[1]!) && out[end - 1] !== 'street' && TYPE_VALUES.has(out[end - 1]!)) out.splice(1, 0, ...out.splice(end - 1, 1));
   }
   return out.filter((t) => t !== ',').join(' ');
 }

@@ -223,6 +223,7 @@ describe('iteration 4 edge cases', () => {
     expect(normalizeAddress('1234 Des Sources Blvd, DDO')).toBe('1234 boul des sources ddo');
     expect(normalizeAddress('1234 Sherbrooke St W')).toBe('1234 sherbrooke street ouest');
     expect(normalizeAddress('1234 Rue de la Côte')).toBe('1234 rue de la cote');
+    expect(normalizeAddress('1201 32e Avenue, Lachine')).toBe('1201 32e ave lachine');
     expect(normalizeAddress('1234 Main St #200')).toBe('1234 main street unit 200');
   });
 });

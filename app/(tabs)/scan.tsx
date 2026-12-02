@@ -45,7 +45,14 @@ export default function ScanScreen() {
         added++;
       } else {
         const e = next[idx]!;
-        next[idx] = { ...e, commitTimeMinutes: Math.min(e.commitTimeMinutes, p.commitTimeMinutes), packageCount: Math.max(e.packageCount, p.packageCount) };
+        const commitTimeMinutes = Math.min(e.commitTimeMinutes, p.commitTimeMinutes);
+        next[idx] = {
+          ...e,
+          commitTimeMinutes,
+          packageCount: Math.max(e.packageCount, p.packageCount),
+          // A rescan that tightens the deadline (missed time → 10:30) invalidates the routed order.
+          ...(commitTimeMinutes !== e.commitTimeMinutes ? { sequenceNumber: 0 } : {}),
+        };
       }
     }
     await replaceStops(session.id, next);
