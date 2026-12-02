@@ -293,4 +293,17 @@ describe('postal codes and French articles', () => {
     // A unit letter D is not an article.
     expect(parseRow('15 Rue X app D')!.normalizedAddress).toBe('15 rue x unit d');
   });
+  it('re-normalizes keys stored before the change to the new key (db v2 migration)', () => {
+    expect(normalizeAddress('455 ch de la cote de liesse dorval')).toBe(normalizeAddress('455 Ch. de la Côte-de-Liesse, Dorval'));
+    expect(normalizeAddress('3500 cote vertu boul saint laurent')).toBe(normalizeAddress('3500 Côte-Vertu Blvd, Saint-Laurent'));
+  });
+  it('reads "midi" as 12:00 and drops "avant" before a time, but keeps Rue du Midi', () => {
+    const p = parseRow('300 Boul. des Sources, Pointe-Claire midi')!;
+    expect(p.commitTimeMinutes).toBe(720);
+    expect(p.rawAddress).toBe('300 Boul. des Sources, Pointe-Claire');
+    expect(parseRow('2250 Rue Guy, Montréal AVANT 10:30')!.rawAddress).toBe('2250 Rue Guy, Montréal');
+    const r = parseRow('12 Rue du Midi, Lachine')!;
+    expect(r.commitTimeMinutes).toBe(1200);
+    expect(r.rawAddress).toBe('12 Rue du Midi, Lachine');
+  });
 });

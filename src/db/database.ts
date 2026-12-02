@@ -1,6 +1,21 @@
 import * as SQLite from 'expo-sqlite';
+import { normalizeAddress } from '../services/forgeOcrParser';
 
-const MIGRATIONS: string[] = [
+/** Re-keys rows after a normalizeAddress change so cached coords and drop notes still match (old keys re-normalize to new ones). */
+async function rekeyAddresses(db: SQLite.SQLiteDatabase): Promise<void> {
+  for (const table of ['geocode_cache', 'stop_intel', 'route_stop']) {
+    const rows = await db.getAllAsync<{ k: string }>(`SELECT DISTINCT normalized_address AS k FROM ${table}`);
+    for (const { k } of rows) {
+      const nk = normalizeAddress(k);
+      if (nk === k) continue;
+      // Unique tables: if the new key already exists keep that row and drop the old one.
+      await db.runAsync(`UPDATE OR IGNORE ${table} SET normalized_address = ? WHERE normalized_address = ?`, nk, k);
+      await db.runAsync(`DELETE FROM ${table} WHERE normalized_address = ?`, k);
+    }
+  }
+}
+
+const MIGRATIONS: (string | ((db: SQLite.SQLiteDatabase) => Promise<void>))[] = [
   `CREATE TABLE IF NOT EXISTS route_session (
      id TEXT PRIMARY KEY NOT NULL,
      created_at TEXT NOT NULL,
@@ -39,6 +54,8 @@ const MIGRATIONS: string[] = [
      longitude REAL NOT NULL,
      resolved_at TEXT NOT NULL
    );`,
+  // v2: French articles dropped from normalized addresses.
+  rekeyAddresses,
 ];
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
@@ -51,7 +68,8 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
     const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
     for (let v = row?.user_version ?? 0; v < MIGRATIONS.length; v++) {
       await db.withTransactionAsync(async () => {
-        await db.execAsync(MIGRATIONS[v]!);
+        const m = MIGRATIONS[v]!;
+        await (typeof m === 'string' ? db.execAsync(m) : m(db));
         await db.execAsync(`PRAGMA user_version = ${v + 1}`);
       });
     }

@@ -78,7 +78,8 @@ function matchToMinutes(m: RegExpExecArray): number | null {
 function findTimes(text: string): { minutes: number; start: number; end: number }[] {
   const out: { minutes: number; start: number; end: number }[] = [];
   // Blank postal codes (same length, so spans stay valid): "Kirkland H9H 5G5" would read "9H" as 09:00.
-  const masked = text.replace(POSTAL_RE, (p) => ' '.repeat(p.length));
+  // "midi" (noon) → same-length "12 h" so TIME_RE reads it; not the street name "Rue du Midi".
+  const masked = text.replace(POSTAL_RE, (p) => ' '.repeat(p.length)).replace(/(?<!\b(?:du|de)\s+)\bmidi\b/gi, '12 h');
   TIME_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = TIME_RE.exec(masked))) {
@@ -254,7 +255,7 @@ export function parseRow(row: string): ParsedStop | null {
   // then strip the count too before address extraction.
   let cleaned = row;
   // A connector right before the time ("Kirkland à 10h30", "@ 17:00") goes with it; never a bare "a" (could be unit A).
-  for (const t of findTimes(row).reverse()) cleaned = cleaned.slice(0, t.start).replace(/(?:^|\s)(?:à|@)\s*$/i, '') + ' ' + cleaned.slice(t.end);
+  for (const t of findTimes(row).reverse()) cleaned = cleaned.slice(0, t.start).replace(/(?:^|\s)(?:à|@|avant)\s*$/i, '') + ' ' + cleaned.slice(t.end);
   cleaned = cleaned.replace(new RegExp(EOD_RE.source, 'gi'), ' ').replace(/\b\d{8,}\b/g, ' ');
   const packageCount = parsePackageCount(cleaned);
   cleaned = cleaned
