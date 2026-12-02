@@ -259,6 +259,11 @@ describe('French civic comma and time connectors', () => {
   it('dedups "1234, St-Jean Blvd" against "1234 Boul. St-Jean"', () => {
     expect(isSameStop(parseRow('1234, St-Jean Blvd, Pointe-Claire')!, parseRow('1234 Boul. St-Jean, Pointe-Claire')!)).toBe(true);
   });
+  it('keeps a space when the civic comma has none ("1234,rue") and normalizes typed edits', () => {
+    expect(parseRow('1234,rue Sherbrooke O')!.rawAddress).toBe('1234 rue Sherbrooke O');
+    expect(normalizeAddress('1234,St-Jean Blvd')).toBe(normalizeAddress('1234 Boul. St-Jean'));
+    expect(normalizeAddress('1234-A, rue X')).toBe(normalizeAddress('1234A rue X'));
+  });
   it('handles a civic comma in unit-civic and leading-unit forms', () => {
     expect(parseRow('200-1234, Boul Hymus')!.normalizedAddress).toBe('1234 boul hymus unit 200');
     expect(parseRow('Suite 200, 1234, St-Jean Blvd, Pointe-Claire')!.rawAddress).toBe('1234 St-Jean Blvd #200, Pointe-Claire');
