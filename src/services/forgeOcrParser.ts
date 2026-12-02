@@ -55,6 +55,7 @@ export function groupBlocksIntoRows(blocks: OcrBlock[], deltaY = ROW_DELTA_Y): s
 
 // "10:30", "5:00 PM", "17h00" / "20h" (Quebec), "8 PM". Hour must not be glued to a preceding digit.
 const TIME_RE = /(?<![\d:])(\d{1,2})\s*(?:[:h]\s*(\d{2}))?\s*([ap])\.?\s*m\b\.?|(?<![\d:])(\d{1,2})\s*(?:[:h]\s*(\d{2})(?!\d)|h\b)/gi;
+const POSTAL_RE = /\b[a-z]\d[a-z]\s?-?\d[a-z]\d\b/gi;
 const EOD_RE = /\b(?:EOD|END\s+OF\s+DAY|FIN\s+DE\s+JOURN[EÉ]E)\b/i;
 
 function matchToMinutes(m: RegExpExecArray): number | null {
@@ -76,9 +77,11 @@ function matchToMinutes(m: RegExpExecArray): number | null {
 /** Returns all commit-time matches with their spans (used to strip them from the address). */
 function findTimes(text: string): { minutes: number; start: number; end: number }[] {
   const out: { minutes: number; start: number; end: number }[] = [];
+  // Blank postal codes (same length, so spans stay valid): "Kirkland H9H 5G5" would read "9H" as 09:00.
+  const masked = text.replace(POSTAL_RE, (p) => ' '.repeat(p.length));
   TIME_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = TIME_RE.exec(text))) {
+  while ((m = TIME_RE.exec(masked))) {
     const minutes = matchToMinutes(m);
     if (minutes != null) out.push({ minutes, start: m.index, end: m.index + m[0].length });
   }
@@ -127,7 +130,8 @@ const STREET_TYPES: Record<string, string> = {
 const TYPE_VALUES = new Set(Object.values(STREET_TYPES));
 const POSTFIX_TYPES = new Set(['boul', 'ave', 'road', 'drive', 'cres']);
 const UNIT_WORDS = new Set(['apt', 'app', 'appt', 'appartement', 'unit', 'unite', 'suite', 'bureau', 'local', 'porte']);
-const DIRECTIONS: Record<string, string> = {
+const ARTICLES = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'd', 'l']);
+const DIRECTIONS:Record<string, string> = {
   n: 'nord', nord: 'nord', north: 'nord',
   s: 'sud', sud: 'sud', south: 'sud',
   e: 'est', est: 'est', east: 'est',
@@ -150,7 +154,7 @@ export function normalizeAddress(raw: string): string {
   const uc = /^\s*(\d{1,5}[a-z]?)\s*-\s*(\d{1,6}[a-z]?)\s+([^,]*)(.*)$/i.exec(raw);
   if (uc) raw = `${uc[2]} ${uc[3]} #${uc[1]}${uc[4]}`;
   // Postal code (H2X 2T1) is dropped from the key: a partial frame that cuts it off must still dedup / hit the cache.
-  raw = raw.replace(/\b[a-z]\d[a-z]\s?-?\d[a-z]\d\b/gi, ' ');
+  raw = raw.replace(POSTAL_RE, ' ');
   const tokens = stripAccents(raw)
     .toLowerCase()
     .replace(/#/g, ' unit ')
@@ -171,6 +175,8 @@ export function normalizeAddress(raw: string): string {
   tokens.forEach((t, i) => {
     const isEndOrUnit = atEnd(i + 1);
     if (t === ',') return void out.push(',');
+    // Articles are often dropped on labels ("Ch. Côte-de-Liesse" = "Chemin de la Côte-de-Liesse"); not a unit letter ("app D").
+    if (ARTICLES.has(t) && out[out.length - 1] !== 'unit') return;
     // "Sherbrooke St W": St before a trailing direction is still the street suffix.
     if (t === 'st') out.push((isEndOrUnit || (DIRECTIONS[tokens[i + 1]!] && atEnd(i + 2))) && i > 1 ? 'street' : 'saint');
     else if (t === 'ste') out.push(isEndOrUnit && i > 1 ? 'unit' : 'sainte');
@@ -189,7 +195,7 @@ export function normalizeAddress(raw: string): string {
     // Ordinals ("32e Avenue") are always written type-last; moving them would only churn keys.
     // No comma ("1234 Hymus Blvd Pointe-Claire"): first English postfix type; French types (cote, rue…) never trail a name, and Côte-Saint-Luc is a city.
     const at = out[end - 1] !== 'street' && TYPE_VALUES.has(out[end - 1]!) ? end - 1 : out.findIndex((t, i) => i >= 2 && i < end && POSTFIX_TYPES.has(t));
-    if (end > 2 && at > 1 && !/^\d/.test(out[1]!) && !TYPE_VALUES.has(out[1]!)) out.splice(1, 0, ...out.splice(at, 1));
+    if (end > 2 && at > 1 && !/^\d/.test(out[1]!) && (out[1] === 'cote' || !TYPE_VALUES.has(out[1]!))) out.splice(1, 0, ...out.splice(at, 1));
   }
   return out.filter((t) => t !== ',').join(' ');
 }

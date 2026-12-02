@@ -173,7 +173,7 @@ describe('iteration 3 Quebec edge cases', () => {
   it.each([
     ['1234 Sherbrooke O, Montreal', '1234 sherbrooke ouest montreal'],
     ['1234 René-Lévesque O, Montréal', '1234 rene levesque ouest montreal'],
-    ['1234 de Maisonneuve O', '1234 de maisonneuve ouest'],
+    ['1234 de Maisonneuve O', '1234 maisonneuve ouest'],
     ['1234 Jean-Talon Est', '1234 jean talon est'],
   ])('accepts typeless streets with a direction: %s', (row, norm) => {
     expect(parseRow(row)?.normalizedAddress).toBe(norm);
@@ -221,9 +221,9 @@ describe('iteration 4 edge cases', () => {
 
   it('puts English postfix street types in French order', () => {
     expect(normalizeAddress('1234 St-Jean Blvd')).toBe(normalizeAddress('1234 Boul. St-Jean'));
-    expect(normalizeAddress('1234 Des Sources Blvd, DDO')).toBe('1234 boul des sources ddo');
+    expect(normalizeAddress('1234 Des Sources Blvd, DDO')).toBe('1234 boul sources ddo');
     expect(normalizeAddress('1234 Sherbrooke St W')).toBe('1234 sherbrooke street ouest');
-    expect(normalizeAddress('1234 Rue de la Côte')).toBe('1234 rue de la cote');
+    expect(normalizeAddress('1234 Rue de la Côte')).toBe('1234 rue cote');
     expect(normalizeAddress('1201 32e Avenue, Lachine')).toBe('1201 32e ave lachine');
     expect(normalizeAddress('1234 Main St #200')).toBe('1234 main street unit 200');
   });
@@ -276,5 +276,21 @@ describe('French civic comma and time connectors', () => {
     const a = parseRow('1234 Rue X app A 10:30')!;
     expect(a.unit).toBe('a');
     expect(a.commitTimeMinutes).toBe(630);
+  });
+});
+
+describe('postal codes and French articles', () => {
+  it('never reads a postal code like H9H / H3H as a commit time', () => {
+    const p = parseRow('17000 Boul. Hymus, Kirkland QC H9H 5G5')!;
+    expect(p.commitTimeMinutes).toBe(1200);
+    expect(p.rawAddress).toBe('17000 Boul. Hymus, Kirkland QC H9H 5G5');
+    expect(parseRow('2250 Rue Guy, Montréal QC H3H 2M3 17h')!.commitTimeMinutes).toBe(1020);
+  });
+  it('dedups with or without French articles (de la, du, des, d\')', () => {
+    expect(normalizeAddress('455 Ch. Côte-de-Liesse')).toBe(normalizeAddress('455 Chemin de la Côte-de-Liesse'));
+    expect(normalizeAddress("100 Rue d'Youville")).toBe(normalizeAddress('100 Rue Youville'));
+    expect(normalizeAddress('3500 Côte-Vertu Blvd')).toBe(normalizeAddress('3500 Boul. de la Côte-Vertu'));
+    // A unit letter D is not an article.
+    expect(parseRow('15 Rue X app D')!.normalizedAddress).toBe('15 rue x unit d');
   });
 });
