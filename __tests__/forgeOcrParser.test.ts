@@ -191,3 +191,38 @@ describe('iteration 3 Quebec edge cases', () => {
     expect(isSameStop(parseRow('Suite 200, 1234 Boul. St-Jean')!, parseRow('Suite 300, 1234 Boul. St-Jean')!)).toBe(false);
   });
 });
+
+describe('iteration 4 edge cases', () => {
+  it.each([
+    ['1234 Rue Peel 10:30 x 3', 630, 3],
+    ['1234 Rue Peel 17:00 x 2', 1020, 2],
+    ['1234 Rue Peel 10:30-12:00', 630, 1],
+    ['1234 Rue Peel x3 10:30', 630, 3],
+  ])('never reads commit-time digits as a package count: %s', (row, commit, pkgs) => {
+    expect(parseRow(row)).toMatchObject({ rawAddress: '1234 Rue Peel', commitTimeMinutes: commit, packageCount: pkgs });
+  });
+
+  it('keeps an explicit time over EOD (never loosens a deadline)', () => {
+    expect(parseCommitTime('1234 Rue Peel 17h00 EOD')).toBe(1020);
+    expect(parseCommitTime('EOD')).toBe(1200);
+    expect(parseCommitTime('', NaN)).toBeNaN();
+    expect(parseCommitTime('EOD', NaN)).toBe(1200);
+  });
+
+  it('treats civic suffix 1234-A as 1234A', () => {
+    const a = parseRow('1234-A Rue Saint-Denis')!;
+    const b = parseRow('1234A Rue Saint-Denis')!;
+    expect(a.civicNumber).toBe('1234a');
+    expect(a.normalizedAddress).toBe(b.normalizedAddress);
+    expect(isSameStop(a, b)).toBe(true);
+    expect(parseRow('200-1234 Rue Peel')).toMatchObject({ civicNumber: '1234', unit: '200' });
+  });
+
+  it('puts English postfix street types in French order', () => {
+    expect(normalizeAddress('1234 St-Jean Blvd')).toBe(normalizeAddress('1234 Boul. St-Jean'));
+    expect(normalizeAddress('1234 Des Sources Blvd, DDO')).toBe('1234 boul des sources ddo');
+    expect(normalizeAddress('1234 Sherbrooke St W')).toBe('1234 sherbrooke street ouest');
+    expect(normalizeAddress('1234 Rue de la Côte')).toBe('1234 rue de la cote');
+    expect(normalizeAddress('1234 Main St #200')).toBe('1234 main street unit 200');
+  });
+});

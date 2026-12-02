@@ -89,10 +89,6 @@ export async function replaceStops(sessionId: string, stops: RouteStop[]): Promi
   });
 }
 
-export async function deleteStop(id: string): Promise<void> {
-  await (await getDb()).runAsync('DELETE FROM route_stop WHERE id = ?', id);
-}
-
 // ---------------------------------------------------------------- stop intel
 
 interface IntelRow {

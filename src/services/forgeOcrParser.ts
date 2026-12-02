@@ -85,11 +85,13 @@ function findTimes(text: string): { minutes: number; start: number; end: number 
   return out;
 }
 
-/** Commit time in minutes from midnight. Missing or EOD → 20:00 (1200). Earliest wins if several. */
-export function parseCommitTime(text: string): number {
-  if (EOD_RE.test(text)) return DEFAULT_COMMIT_MINUTES;
+/**
+ * Commit time in minutes from midnight. Earliest wins if several, so "17h00 EOD" stays 17:00 (never loosen a deadline).
+ * EOD alone → 20:00; no time at all → `fallback` (20:00 unless the caller needs to detect "unparseable").
+ */
+export function parseCommitTime(text: string, fallback = DEFAULT_COMMIT_MINUTES): number {
   const times = findTimes(text);
-  return times.length ? Math.min(...times.map((t) => t.minutes)) : DEFAULT_COMMIT_MINUTES;
+  return times.length ? Math.min(...times.map((t) => t.minutes)) : EOD_RE.test(text) ? DEFAULT_COMMIT_MINUTES : fallback;
 }
 
 // ---------------------------------------------------------------- package count
@@ -122,6 +124,7 @@ const STREET_TYPES: Record<string, string> = {
   rang: 'rang', terrasse: 'terrasse', impasse: 'impasse', allee: 'allee',
   // 'st' and 'ste' are context dependent; handled in normalizeAddress.
 };
+const TYPE_VALUES = new Set(Object.values(STREET_TYPES));
 const UNIT_WORDS = new Set(['apt', 'app', 'appt', 'appartement', 'unit', 'unite', 'suite', 'bureau', 'local', 'porte']);
 const DIRECTIONS: Record<string, string> = {
   n: 'nord', nord: 'nord', north: 'nord',
@@ -140,6 +143,7 @@ function stripAccents(s: string): string {
  */
 export function normalizeAddress(raw: string): string {
   // Quebec unit-civic "200-1234 Rue X, City" → "1234 Rue X #200, City" so it matches the "#200"/"Suite 200" forms.
+  raw = raw.replace(/^(\s*\d{1,6})\s*-\s*([a-z])\b/i, '$1$2'); // civic suffix "1234-A Rue" = "1234A Rue"
   const uc = /^\s*(\d{1,5}[a-z]?)\s*-\s*(\d{1,6}[a-z]?)\s+([^,]*)(.*)$/i.exec(raw);
   if (uc) raw = `${uc[2]} ${uc[3]} #${uc[1]}${uc[4]}`;
   const tokens = stripAccents(raw)
@@ -154,12 +158,16 @@ export function normalizeAddress(raw: string): string {
     // "Ste 200" = suite; rewrite first so a preceding "St" sees a unit marker.
     .map((t, i, a) => (t === 'ste' && /^\d/.test(a[i + 1] ?? '') ? 'unit' : t));
 
+  const atEnd = (j: number) => {
+    const t = tokens[j];
+    return t === undefined || t === ',' || t === 'unit' || UNIT_WORDS.has(t);
+  };
   const out: string[] = [];
   tokens.forEach((t, i) => {
-    const next = tokens[i + 1];
-    const isEndOrUnit = next === undefined || next === ',' || UNIT_WORDS.has(next) || next === 'unit';
-    if (t === ',') return;
-    if (t === 'st') out.push(isEndOrUnit && i > 1 ? 'street' : 'saint');
+    const isEndOrUnit = atEnd(i + 1);
+    if (t === ',') return void out.push(',');
+    // "Sherbrooke St W": St before a trailing direction is still the street suffix.
+    if (t === 'st') out.push((isEndOrUnit || (DIRECTIONS[tokens[i + 1]!] && atEnd(i + 2))) && i > 1 ? 'street' : 'saint');
     else if (t === 'ste') out.push(isEndOrUnit && i > 1 ? 'unit' : 'sainte');
     else if (UNIT_WORDS.has(t)) out.push('unit');
     else if (STREET_TYPES[t]) out.push(STREET_TYPES[t]);
@@ -167,14 +175,22 @@ export function normalizeAddress(raw: string): string {
     else if (DIRECTIONS[t] && i > 1 && isEndOrUnit) out.push(DIRECTIONS[t]);
     else out.push(t);
   });
-  return out.join(' ');
+  // English postfix type "1234 St-Jean Blvd" → "1234 boul saint jean", same as the French order.
+  // Only when no type already follows the civic ("Rue de la Côte" stays put); English-only "street" keeps its place.
+  if (/^\d/.test(out[0] ?? '')) {
+    let end = out.findIndex((t, i) => i > 0 && (t === ',' || t === 'unit'));
+    if (end === -1) end = out.length;
+    if (end > 3 && Object.values(DIRECTIONS).includes(out[end - 1]!)) end--;
+    if (end > 2 && !TYPE_VALUES.has(out[1]!) && out[end - 1] !== 'street' && TYPE_VALUES.has(out[end - 1]!)) out.splice(1, 0, ...out.splice(end - 1, 1));
+  }
+  return out.filter((t) => t !== ',').join(' ');
 }
 
 // ---------------------------------------------------------------- address extraction
 
 const STREET_KEYWORDS = new Set([...Object.keys(STREET_TYPES), 'st', 'ste', 'saint', 'sainte']);
 // Quebec "unit-civic" form: "200-1234 Rue X"; plain civic "1234A Rue X".
-const CIVIC_RE = /(?<![\d:])(?:(\d{1,5}[a-z]?)\s*-\s*)?(\d{1,6}[a-z]?)\b(?!\s*[:h]\d)/gi;
+const CIVIC_RE = /(?<![\d:])(?:(\d{1,5}[a-z]?)\s*-\s*)?(\d{1,6}(?:-?[a-z])?)\b(?!\s*[:h]\d)/gi;
 
 const NAME_WORD = /^(?:[a-z]|\d+(?:e|er|re|eme|ieme|st|nd|rd|th)$)/;
 
@@ -207,7 +223,7 @@ function extractAddress(text: string): AddressParts | null {
     let unit = m[1] ?? null;
     const trailingUnit = /(?:#|\b(?:apt|app|appt|unit|suite|ste|bureau|local)\.?)\s*(\d{1,5}[a-z]?|[a-z])\b(?=\s*(?:,|$))/i.exec(rawAddress);
     if (!unit && trailingUnit) unit = trailingUnit[1] ?? null;
-    return { rawAddress, civicNumber: (m[2] ?? '').toLowerCase(), unit: unit?.toLowerCase() ?? null };
+    return { rawAddress, civicNumber: (m[2] ?? '').replace('-', '').toLowerCase(), unit: unit?.toLowerCase() ?? null };
   }
   return null;
 }
@@ -215,14 +231,14 @@ function extractAddress(text: string): AddressParts | null {
 /** Parses one reconstructed manifest row. Returns null for headers/noise without an address. */
 export function parseRow(row: string): ParsedStop | null {
   const commitTimeMinutes = parseCommitTime(row);
-  const packageCount = parsePackageCount(row);
-  // Strip times, EOD, package counts and long tracking numbers before address extraction.
+  // Strip times, EOD and tracking numbers before counting packages ("10:30 x 3" must not read as 30),
+  // then strip the count too before address extraction.
   let cleaned = row;
   for (const t of findTimes(row).reverse()) cleaned = cleaned.slice(0, t.start) + ' ' + cleaned.slice(t.end);
+  cleaned = cleaned.replace(new RegExp(EOD_RE.source, 'gi'), ' ').replace(/\b\d{8,}\b/g, ' ');
+  const packageCount = parsePackageCount(cleaned);
   cleaned = cleaned
-    .replace(new RegExp(EOD_RE.source, 'gi'), ' ')
     .replace(new RegExp(PKG_RE.source, 'gi'), ' ')
-    .replace(/\b\d{8,}\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 

@@ -4,7 +4,8 @@ import { useFocusEffect } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { createStop, formatMinutes, RouteSession, RouteStop } from '../../src/types/models';
 import { isSameStop, parseManifestText, parseRow } from '../../src/services/forgeOcrParser';
-import { deleteStop, getActiveSession, listStops, replaceStops, saveStop, startNewSession } from '../../src/db/repositories';
+import { getActiveSession, listStops, replaceStops, saveStop, startNewSession } from '../../src/db/repositories';
+import { assignShelves } from '../../src/services/shelfAssigner';
 import { buildSampleDorvalManifest } from '../../src/data/sampleDorvalManifest';
 import { StopEditModal } from '../../src/components/StopEditModal';
 import { tierColor } from '../../src/components/StopRowCard';
@@ -127,7 +128,11 @@ export default function ScanScreen() {
         isNew={editing?.isNew ?? false}
         onClose={() => setEditing(null)}
         onDelete={async (s) => {
-          await deleteStop(s.id);
+          if (!session) return;
+          // Same as the Load tab: a routed list is renumbered and its shelf bands rebalanced.
+          const rest = stops.filter((x) => x.id !== s.id);
+          const routed = rest.length > 0 && rest.every((x) => x.sequenceNumber > 0);
+          await replaceStops(session.id, routed ? assignShelves(rest.map((x, i) => ({ ...x, sequenceNumber: i + 1 }))) : rest);
           setEditing(null);
           await reload();
         }}

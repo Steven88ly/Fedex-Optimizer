@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Alert, Modal, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { RouteStop, formatMinutes } from '../types/models';
+import { DEFAULT_COMMIT_MINUTES, RouteStop, formatMinutes } from '../types/models';
 import { normalizeAddress, parseCommitTime } from '../services/forgeOcrParser';
 
 interface Props {
@@ -31,18 +31,24 @@ export function StopEditModal({ stop, isNew, onSave, onDelete, onClose }: Props)
     if (!stop) return;
     const raw = address.trim().replace(/\s+/g, ' ');
     if (!/\d/.test(raw) || raw.length < 5) return Alert.alert('Address needed', 'Enter a civic number and street.');
+    // Typed "1030"/"10" mean 10:30/10:00 here; the OCR parser can't read bare digits as time (they're civic numbers).
+    const typed = commit.trim().replace(/^(\d{1,2})(\d{2})?$/, (_, h: string, m?: string) => `${h}:${m ?? '00'}`);
+    // Blank = default 20:00; anything else must parse, or a 10:30 priority would silently become EOD.
+    const commitTimeMinutes = typed ? parseCommitTime(typed, NaN) : DEFAULT_COMMIT_MINUTES;
+    if (Number.isNaN(commitTimeMinutes)) return Alert.alert('Commit time?', 'Use 10:30, 17:00, 5 PM, 17h or EOD.');
     const count = Number.parseInt(pkgs, 10);
     const addressChanged = raw !== stop.rawAddress;
     onSave({
       ...stop,
       rawAddress: raw,
       normalizedAddress: normalizeAddress(raw),
-      // Typed "1030" means 10:30 here; the OCR parser can't read bare digits as time (they're civic numbers).
-      commitTimeMinutes: parseCommitTime(commit.trim().replace(/^(\d{1,2})(\d{2})$/, '$1:$2')),
+      commitTimeMinutes,
       packageCount: Number.isFinite(count) && count > 0 ? count : 1,
       isOversized: oversized,
       // A corrected address must be re-geocoded on the next optimize.
       ...(addressChanged ? { latitude: null, longitude: null, geocodeFailed: false } : {}),
+      // New address/commit invalidates the route order; the Route tab then asks to re-optimize.
+      ...(addressChanged || commitTimeMinutes !== stop.commitTimeMinutes ? { sequenceNumber: 0 } : {}),
     });
   };
 
