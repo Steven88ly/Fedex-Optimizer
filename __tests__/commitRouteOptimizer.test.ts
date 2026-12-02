@@ -117,3 +117,28 @@ describe('non-finite coordinates', () => {
     expect(Number.isFinite(r.etaMinutes.a)).toBe(true);
   });
 });
+
+describe('re-optimizing mid-shift', () => {
+  it('keeps delivered stops first in their old order and plans the rest from the last delivery', () => {
+    const route = optimizeRoute(
+      [
+        stop('todo-near-last', 1200, 45.6, -73.55),
+        stop('done-2', 630, 45.6, -73.551, { isDelivered: true, sequenceNumber: 2, deliveredAt: 'x' }),
+        stop('todo-near-dorval', 1200, DORVAL_STATION.latitude, DORVAL_STATION.longitude + 0.001),
+        stop('done-1', 630, 45.5, -73.6, { isDelivered: true, sequenceNumber: 1, deliveredAt: 'x' }),
+      ],
+      { startMinutes: 13 * 60 },
+    );
+    expect(route.stops.map((s) => s.id)).toEqual(['done-1', 'done-2', 'todo-near-last', 'todo-near-dorval']);
+    // Delivered 10:30 stops are not reported late at 13:00, and get no ETA.
+    expect(route.lateStopIds).toEqual([]);
+    expect(Object.keys(route.etaMinutes).sort()).toEqual(['todo-near-dorval', 'todo-near-last']);
+  });
+  it('consolidation keeps a stop undelivered if any merged part is', () => {
+    const [m] = consolidateStops([
+      stop('a', 1200, null, null, { normalizedAddress: 'x', isDelivered: true, deliveredAt: 't' }),
+      stop('b', 1200, null, null, { normalizedAddress: 'x' }),
+    ]);
+    expect([m!.isDelivered, m!.deliveredAt, m!.packageCount]).toEqual([false, null, 2]);
+  });
+});

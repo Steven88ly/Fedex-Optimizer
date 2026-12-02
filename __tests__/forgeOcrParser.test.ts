@@ -227,3 +227,29 @@ describe('iteration 4 edge cases', () => {
     expect(normalizeAddress('1234 Main St #200')).toBe('1234 main street unit 200');
   });
 });
+
+describe('iteration 5 edge cases', () => {
+  it('turns bullet/pipe column separators into commas in the raw address', () => {
+    const p = parseRow('STOP 12 · 1234 Boul. Hymus · Pointe-Claire · 10:30 · 2 PKG')!;
+    expect(p.rawAddress).toBe('1234 Boul. Hymus, Pointe-Claire');
+    expect([p.commitTimeMinutes, p.packageCount, p.unit]).toEqual([630, 2, null]);
+    expect(parseRow('1234 Boul. Hymus | Pointe-Claire | EOD')!.rawAddress).toBe('1234 Boul. Hymus, Pointe-Claire');
+  });
+  it('does not read a "#12 ·" stop number as a leading unit', () => {
+    const p = parseRow('#12 · 1234 Boul. Hymus · Pointe-Claire · 10:30')!;
+    expect(p.unit).toBeNull();
+    expect(p.rawAddress).toBe('1234 Boul. Hymus, Pointe-Claire');
+    // A real leading suite is still kept.
+    expect(parseRow('Suite 200, 1234 Rue Sherbrooke O')!.unit).toBe('200');
+  });
+  it('drops the postal code from the key so a cut-off frame still dedups', () => {
+    expect(normalizeAddress('1234 Boul. Saint-Laurent H2X 2T1')).toBe('1234 boul saint laurent');
+    expect(normalizeAddress('7600 Boul. Henri-Bourassa O. Apt 4B, H4S1W3')).toBe('7600 boul henri bourassa ouest unit 4b');
+    expect(isSameStop(parseRow('1234 Boul. Saint-Laurent H2X 2T1 17:00')!, parseRow('1234 Boul. Saint-Laurent')!)).toBe(true);
+  });
+  it('moves an English postfix type even without a comma, but never a French type or a Côte-* city', () => {
+    expect(normalizeAddress('1234 Hymus Blvd Pointe-Claire')).toBe(normalizeAddress('1234 Boul. Hymus Pointe-Claire'));
+    expect(normalizeAddress('5800 Cavendish Côte-Saint-Luc')).toBe(normalizeAddress('5800 Cavendish, Côte-Saint-Luc'));
+    expect(normalizeAddress('5800 Cavendish Côte-Saint-Luc')).toBe('5800 cavendish cote saint luc');
+  });
+});

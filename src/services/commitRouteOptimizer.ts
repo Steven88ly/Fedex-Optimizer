@@ -49,6 +49,8 @@ export function consolidateStops(stops: RouteStop[]): RouteStop[] {
     e.packageCount += s.packageCount;
     e.commitTimeMinutes = Math.min(e.commitTimeMinutes, s.commitTimeMinutes);
     e.isOversized ||= s.isOversized;
+    // Still undelivered if any part is, so a merged-in package can't vanish from the route.
+    if (!s.isDelivered) Object.assign(e, { isDelivered: false, deliveredAt: null });
     if (e.latitude == null && s.latitude != null) {
       e.latitude = s.latitude;
       e.longitude = s.longitude;
@@ -165,18 +167,22 @@ export interface OptimizedRoute {
  * Bucketed NN + 2-opt. Buckets are strictly ordered (all ≤12:00 before 12:01–17:00 before >17:00),
  * each bucket starting from where the previous ended. Stops without coordinates are kept at the
  * end of their bucket so the driver still sees them in commit order.
+ * Re-optimizing mid-shift: delivered stops stay first in their previous order (no ETA, never late)
+ * and the rest is planned from the last delivered stop's location.
  */
 export function optimizeRoute(input: RouteStop[], opts: OptimizeOptions = {}): OptimizedRoute {
-  let pos = opts.start ?? DORVAL_STATION;
+  const done = input.filter((s) => s.isDelivered).sort((a, b) => a.sequenceNumber - b.sequenceNumber);
+  const lastDone = done.map(coordOf).filter((c): c is LatLng => c !== null).pop();
+  let pos = lastDone ?? opts.start ?? DORVAL_STATION;
   let clock = opts.startMinutes ?? DEFAULT_START_MINUTES;
   // Runs on the JS thread; cap it so an overloaded (infeasible) day can't freeze the UI.
   const deadline = Date.now() + (opts.timeBudgetMs ?? 1500);
-  const ordered: RouteStop[] = [];
+  const ordered: RouteStop[] = [...done];
   const etaMinutes: Record<string, number> = {};
   const lateStopIds: string[] = [];
 
   for (const bucket of [1, 2, 3] as const) {
-    const inBucket = input.filter((s) => commitBucket(s.commitTimeMinutes) === bucket);
+    const inBucket = input.filter((s) => !s.isDelivered && commitBucket(s.commitTimeMinutes) === bucket);
     const legs: Leg[] = [];
     const unlocated: RouteStop[] = [];
     for (const s of inBucket) {

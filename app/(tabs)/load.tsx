@@ -43,7 +43,9 @@ export default function LoadScreen() {
         return c ? { ...s, ...c, geocodeFailed: false } : { ...s, geocodeFailed: true };
       });
       setBusy('Optimizing…');
-      const route = optimizeRoute(located);
+      // Mid-shift re-optimize plans the remaining stops from now, not from the 09:00 departure.
+      const t = new Date();
+      const route = optimizeRoute(located, located.some((s) => s.isDelivered) ? { startMinutes: t.getHours() * 60 + t.getMinutes() } : {});
       const final = assignShelves(route.stops);
       await replaceStops(session.id, final);
       setStops(final);

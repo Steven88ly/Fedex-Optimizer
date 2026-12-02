@@ -125,6 +125,7 @@ const STREET_TYPES: Record<string, string> = {
   // 'st' and 'ste' are context dependent; handled in normalizeAddress.
 };
 const TYPE_VALUES = new Set(Object.values(STREET_TYPES));
+const POSTFIX_TYPES = new Set(['boul', 'ave', 'road', 'drive', 'cres']);
 const UNIT_WORDS = new Set(['apt', 'app', 'appt', 'appartement', 'unit', 'unite', 'suite', 'bureau', 'local', 'porte']);
 const DIRECTIONS: Record<string, string> = {
   n: 'nord', nord: 'nord', north: 'nord',
@@ -146,6 +147,8 @@ export function normalizeAddress(raw: string): string {
   raw = raw.replace(/^(\s*\d{1,6})\s*-\s*([a-z])\b/i, '$1$2'); // civic suffix "1234-A Rue" = "1234A Rue"
   const uc = /^\s*(\d{1,5}[a-z]?)\s*-\s*(\d{1,6}[a-z]?)\s+([^,]*)(.*)$/i.exec(raw);
   if (uc) raw = `${uc[2]} ${uc[3]} #${uc[1]}${uc[4]}`;
+  // Postal code (H2X 2T1) is dropped from the key: a partial frame that cuts it off must still dedup / hit the cache.
+  raw = raw.replace(/\b[a-z]\d[a-z]\s?-?\d[a-z]\d\b/gi, ' ');
   const tokens = stripAccents(raw)
     .toLowerCase()
     .replace(/#/g, ' unit ')
@@ -182,7 +185,9 @@ export function normalizeAddress(raw: string): string {
     if (end === -1) end = out.length;
     if (end > 3 && Object.values(DIRECTIONS).includes(out[end - 1]!)) end--;
     // Ordinals ("32e Avenue") are always written type-last; moving them would only churn keys.
-    if (end > 2 && !/^\d/.test(out[1]!) && !TYPE_VALUES.has(out[1]!) && out[end - 1] !== 'street' && TYPE_VALUES.has(out[end - 1]!)) out.splice(1, 0, ...out.splice(end - 1, 1));
+    // No comma ("1234 Hymus Blvd Pointe-Claire"): first English postfix type; French types (cote, rue…) never trail a name, and Côte-Saint-Luc is a city.
+    const at = out[end - 1] !== 'street' && TYPE_VALUES.has(out[end - 1]!) ? end - 1 : out.findIndex((t, i) => i >= 2 && i < end && POSTFIX_TYPES.has(t));
+    if (end > 2 && at > 1 && !/^\d/.test(out[1]!) && !TYPE_VALUES.has(out[1]!)) out.splice(1, 0, ...out.splice(at, 1));
   }
   return out.filter((t) => t !== ',').join(' ');
 }
@@ -216,6 +221,10 @@ function extractAddress(text: string): AddressParts | null {
     let rawAddress = text
       .slice(m.index)
       .replace(/\s+/g, ' ')
+      // Column separators ("Hymus · Pointe-Claire · ·") become commas only here: before extraction a
+      // "#12 ·" stop number must not look like the "Suite 200, 1234 Rue X" leading unit.
+      .replace(/\s*[·•|]\s*/g, ', ')
+      .replace(/(\s*,)+/g, ',')
       .replace(/[\s,;|-]+$/, '')
       .trim();
     // Leading unit "Suite 200, 1234 Rue X, City" → "1234 Rue X #200, City" (the form dedup + geocodeQuery expect).
