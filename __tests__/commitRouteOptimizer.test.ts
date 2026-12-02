@@ -119,13 +119,13 @@ describe('non-finite coordinates', () => {
 });
 
 describe('re-optimizing mid-shift', () => {
-  it('keeps delivered stops first in their old order and plans the rest from the last delivery', () => {
+  it('keeps delivered stops first in delivery order (not old sequence) and plans the rest from the last delivery', () => {
     const route = optimizeRoute(
       [
         stop('todo-near-last', 1200, 45.6, -73.55),
-        stop('done-2', 630, 45.6, -73.551, { isDelivered: true, sequenceNumber: 2, deliveredAt: 'x' }),
+        stop('done-2', 630, 45.6, -73.551, { isDelivered: true, sequenceNumber: 1, deliveredAt: '2026-12-02T15:00:00.000Z' }),
         stop('todo-near-dorval', 1200, DORVAL_STATION.latitude, DORVAL_STATION.longitude + 0.001),
-        stop('done-1', 630, 45.5, -73.6, { isDelivered: true, sequenceNumber: 1, deliveredAt: 'x' }),
+        stop('done-1', 630, 45.5, -73.6, { isDelivered: true, sequenceNumber: 2, deliveredAt: '2026-12-02T14:00:00.000Z' }),
       ],
       { startMinutes: 13 * 60 },
     );

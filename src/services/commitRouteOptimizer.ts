@@ -171,7 +171,8 @@ export interface OptimizedRoute {
  * and the rest is planned from the last delivered stop's location.
  */
 export function optimizeRoute(input: RouteStop[], opts: OptimizeOptions = {}): OptimizedRoute {
-  const done = input.filter((s) => s.isDelivered).sort((a, b) => a.sequenceNumber - b.sequenceNumber);
+  // deliveredAt, not sequenceNumber: drivers skip and come back, and edits reset the sequence to 0.
+  const done = input.filter((s) => s.isDelivered).sort((a, b) => (a.deliveredAt ?? '').localeCompare(b.deliveredAt ?? ''));
   const lastDone = done.map(coordOf).filter((c): c is LatLng => c !== null).pop();
   let pos = lastDone ?? opts.start ?? DORVAL_STATION;
   let clock = opts.startMinutes ?? DEFAULT_START_MINUTES;
