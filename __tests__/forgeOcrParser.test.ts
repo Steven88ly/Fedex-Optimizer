@@ -10,6 +10,7 @@ import {
   parseRow,
   similarity,
 } from '../src/services/forgeOcrParser';
+import { buildSampleDorvalManifest } from '../src/data/sampleDorvalManifest';
 
 describe('normalizeAddress', () => {
   it('treats St-Jean and Saint-Jean / Boul. and Boul identically', () => {
@@ -140,5 +141,15 @@ describe('parseManifestText', () => {
   it('parses pasted Live Text, dropping headers and duplicates', () => {
     const stops = parseManifestText(['FORGE MANIFEST', '1234 Boul. St-Jean 10:30', '1234 Boul Saint-Jean 10:30', '455 Boul. Fénelon EOD'].join('\n'));
     expect(stops.map((s) => s.civicNumber)).toEqual(['1234', '455']);
+  });
+});
+
+describe('sample manifest round-trip', () => {
+  it.each(buildSampleDorvalManifest('s').map((s) => [s.rawAddress, s]))('%s parses as a Forge row', (raw, stop) => {
+    const p = parseRow(`${raw} 10:30`);
+    expect(p).not.toBeNull();
+    expect(p!.rawAddress).toBe(raw);
+    expect(p!.normalizedAddress).toBe(stop.normalizedAddress);
+    expect(p!.civicNumber).toBe(/^(?:\d+-)?(\d+)/.exec(raw)![1]);
   });
 });

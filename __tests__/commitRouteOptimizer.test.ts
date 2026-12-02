@@ -1,4 +1,4 @@
-import { commitBucket, consolidateStops, optimizeRoute } from '../src/services/commitRouteOptimizer';
+import { commitBucket, consolidateStops, haversineKm, LatLng, optimizeRoute } from '../src/services/commitRouteOptimizer';
 import { buildSampleDorvalManifest } from '../src/data/sampleDorvalManifest';
 import { createStop, DORVAL_STATION, RouteStop } from '../src/types/models';
 
@@ -58,11 +58,37 @@ describe('optimizeRoute', () => {
     expect(optimizeRoute([stop('x', 1200, 45.5, -73.6)]).stops[0]!.sequenceNumber).toBe(1);
   });
 
-  it('2-opt untangles a crossing NN path', () => {
-    const pts: [number, number][] = [[45.50, -73.70], [45.52, -73.70], [45.50, -73.68], [45.52, -73.68], [45.51, -73.66]];
-    const route = optimizeRoute(pts.map(([la, lo], i) => stop(`p${i}`, 1200, la, lo)));
-    expect(route.stops).toHaveLength(5);
-    expect(route.lateStopIds).toEqual([]);
+  it('2-opt never lengthens the nearest-neighbour route and shortens it overall', () => {
+    let seed = 42;
+    const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const km = (path: RouteStop[]) =>
+      path.reduce((acc, s, i) => acc + haversineKm(i ? (path[i - 1] as LatLng) : DORVAL_STATION, s as LatLng), 0);
+    let nnTotal = 0;
+    let optTotal = 0;
+    for (let t = 0; t < 20; t++) {
+      const pts = Array.from({ length: 12 }, (_, i) => stop(`p${i}`, 1200, 45.45 + rand() * 0.06, -73.78 + rand() * 0.08));
+      // reference nearest-neighbour order
+      const left = [...pts];
+      const nn: RouteStop[] = [];
+      let pos: LatLng = DORVAL_STATION;
+      while (left.length) {
+        left.sort((a, b) => haversineKm(pos, a as LatLng) - haversineKm(pos, b as LatLng));
+        nn.push(left.shift()!);
+        pos = nn[nn.length - 1] as LatLng;
+      }
+      const opt = optimizeRoute(pts, { startMinutes: 480 }).stops;
+      expect(km(opt)).toBeLessThanOrEqual(km(nn) + 1e-9);
+      nnTotal += km(nn);
+      optTotal += km(opt);
+    }
+    expect(optTotal).toBeLessThan(nnTotal);
+  });
+
+  it('still returns a complete, bucket-ordered route when the 2-opt time budget is exhausted', () => {
+    const { stops } = optimizeRoute(buildSampleDorvalManifest('s'), { timeBudgetMs: -1 });
+    expect(stops).toHaveLength(25);
+    const buckets = stops.map((s) => commitBucket(s.commitTimeMinutes));
+    expect([...buckets].sort()).toEqual(buckets);
   });
 });
 

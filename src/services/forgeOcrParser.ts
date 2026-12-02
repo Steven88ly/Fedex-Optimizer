@@ -111,6 +111,7 @@ const STREET_TYPES: Record<string, string> = {
   ch: 'ch', chemin: 'ch',
   pl: 'place', place: 'place',
   aut: 'aut', autoroute: 'aut',
+  rte: 'route', route: 'route', hwy: 'route', highway: 'route',
   cote: 'cote',
   street: 'street',
   rd: 'road', road: 'road',

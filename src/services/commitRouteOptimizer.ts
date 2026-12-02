@@ -63,27 +63,6 @@ interface Leg {
   at: LatLng;
 }
 
-/** Simulates driving `path` from `from` at `clock`. Returns end clock, travel time and total lateness. */
-function simulate(from: LatLng, clock: number, path: Leg[]): { clock: number; travel: number; late: number; pos: LatLng } {
-  let pos = from;
-  let travel = 0;
-  let late = 0;
-  for (const leg of path) {
-    const t = travelMinutes(pos, leg.at);
-    travel += t;
-    clock += t;
-    late += Math.max(0, clock - leg.stop.commitTimeMinutes);
-    clock += SERVICE_MINUTES;
-    pos = leg.at;
-  }
-  return { clock, travel, late, pos };
-}
-
-function cost(from: LatLng, clock: number, path: Leg[]): number {
-  const r = simulate(from, clock, path);
-  return r.travel + r.late * LATE_PENALTY_PER_MIN;
-}
-
 function nearestNeighbor(from: LatLng, legs: Leg[]): Leg[] {
   const left = [...legs];
   const out: Leg[] = [];
@@ -100,31 +79,79 @@ function nearestNeighbor(from: LatLng, legs: Leg[]): Leg[] {
   return out;
 }
 
-/** Open-path 2-opt (fixed start, free end) on travel + lateness penalty. */
-function twoOpt(from: LatLng, clock: number, path: Leg[]): Leg[] {
-  let best = path;
-  let bestCost = cost(from, clock, best);
+/**
+ * Open-path 2-opt (fixed start, free end) minimizing travel + lateness penalty.
+ * Uses a travel-time matrix, cached prefix state, in-place candidate walks and early exit once a
+ * candidate's partial cost reaches the best.
+ */
+function twoOpt(from: LatLng, startClock: number, path: Leg[], deadline: number): Leg[] {
+  const n = path.length;
+  if (n < 2) return path;
+  // Node 0 = start position, node k = path[k-1].
+  const pts = [from, ...path.map((l) => l.at)];
+  const due = [0, ...path.map((l) => l.stop.commitTimeMinutes)];
+  const T = pts.map((a) => pts.map((b) => travelMinutes(a, b)));
+  const order = path.map((_, k) => k + 1);
+
+  // pre[k] = state after visiting the first k stops of `order`.
+  const preClock = new Float64Array(n + 1);
+  const preCost = new Float64Array(n + 1);
+  const preTravel = new Float64Array(n + 1);
+  const rebuild = () => {
+    preClock[0] = startClock;
+    let prev = 0;
+    for (let k = 0; k < n; k++) {
+      const node = order[k]!;
+      const arrive = preClock[k]! + T[prev]![node]!;
+      preTravel[k + 1] = preTravel[k]! + T[prev]![node]!;
+      preCost[k + 1] = preCost[k]! + T[prev]![node]! + Math.max(0, arrive - due[node]!) * LATE_PENALTY_PER_MIN;
+      preClock[k + 1] = arrive + SERVICE_MINUTES;
+      prev = node;
+    }
+  };
+  rebuild();
+
   let improved = true;
   while (improved) {
     improved = false;
-    for (let i = 0; i < best.length - 1; i++) {
-      for (let j = i + 1; j < best.length; j++) {
-        const cand = [...best.slice(0, i), ...best.slice(i, j + 1).reverse(), ...best.slice(j + 1)];
-        const c = cost(from, clock, cand);
-        if (c < bestCost - 1e-9) {
-          best = cand;
-          bestCost = c;
+    for (let i = 0; i < n - 1; i++) {
+      if (Date.now() > deadline) return order.map((node) => path[node - 1]!);
+      for (let j = i + 1; j < n; j++) {
+        const best = preCost[n]!;
+        // T is symmetric, so reversal only changes the two boundary edges; lateness ≥ 0 makes
+        // (new travel) a lower bound on the candidate cost — skip without walking if it can't win.
+        const before = i === 0 ? 0 : order[i - 1]!;
+        const after = j + 1 < n ? order[j + 1]! : -1;
+        const dTravel =
+          T[before]![order[j]!]! - T[before]![order[i]!]! + (after < 0 ? 0 : T[order[i]!]![after]! - T[order[j]!]![after]!);
+        if (preTravel[n]! + dTravel >= best - 1e-9) continue;
+        let clock = preClock[i]!;
+        let c = preCost[i]!;
+        let prev = before;
+        // Walk order[j..i] reversed, then order[j+1..]; bail out as soon as it can't win.
+        for (let k = i; k < n && c < best; k++) {
+          const node = order[k <= j ? j - (k - i) : k]!;
+          const arrive = clock + T[prev]![node]!;
+          c += T[prev]![node]! + Math.max(0, arrive - due[node]!) * LATE_PENALTY_PER_MIN;
+          clock = arrive + SERVICE_MINUTES;
+          prev = node;
+        }
+        if (c < best - 1e-9) {
+          for (let a = i, b = j; a < b; a++, b--) [order[a], order[b]] = [order[b]!, order[a]!];
+          rebuild();
           improved = true;
         }
       }
     }
   }
-  return best;
+  return order.map((node) => path[node - 1]!);
 }
 
 export interface OptimizeOptions {
   start?: LatLng;
   startMinutes?: number;
+  /** Wall-clock cap for 2-opt across all buckets; NN order is kept for whatever remains. */
+  timeBudgetMs?: number;
 }
 
 export interface OptimizedRoute {
@@ -142,6 +169,8 @@ export interface OptimizedRoute {
 export function optimizeRoute(input: RouteStop[], opts: OptimizeOptions = {}): OptimizedRoute {
   let pos = opts.start ?? DORVAL_STATION;
   let clock = opts.startMinutes ?? DEFAULT_START_MINUTES;
+  // Runs on the JS thread; cap it so an overloaded (infeasible) day can't freeze the UI.
+  const deadline = Date.now() + (opts.timeBudgetMs ?? 1500);
   const ordered: RouteStop[] = [];
   const etaMinutes: Record<string, number> = {};
   const lateStopIds: string[] = [];
@@ -155,7 +184,7 @@ export function optimizeRoute(input: RouteStop[], opts: OptimizeOptions = {}): O
       if (at) legs.push({ stop: s, at });
       else unlocated.push(s);
     }
-    const path = twoOpt(pos, clock, nearestNeighbor(pos, legs));
+    const path = twoOpt(pos, clock, nearestNeighbor(pos, legs), deadline);
     for (const leg of path) {
       clock += travelMinutes(pos, leg.at);
       etaMinutes[leg.stop.id] = clock;

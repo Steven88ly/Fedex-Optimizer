@@ -86,7 +86,7 @@ export default function ScanScreen() {
       </Pressable>
 
       <Text style={styles.hint}>
-        Live camera OCR needs a dev build. In Expo Go: open the iPhone Camera on the Forge screen, tap the Live Text icon, Copy All, and paste here.
+        Live frame OCR needs a dev build. In Expo Go: long-press the box below → Scan Text and aim at the Forge screen, or copy from the Camera app's Live Text and paste.
       </Text>
       <TextInput
         style={styles.paste}
