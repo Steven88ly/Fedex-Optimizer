@@ -417,3 +417,15 @@ describe('frame that cut off the city', () => {
     expect(isSameStop(k('1234 Sherbrooke'), k('1234 Sherbrooke O'))).toBe(false);
   });
 });
+
+describe('city-cut frames: article cities, merge upgrade, short noise', () => {
+  const k = (raw: string) => parseRow(raw)!;
+  it.each(['200 Brunswick, Dollard-des-Ormeaux', '200 Lakeshore, Sainte-Anne-de-Bellevue', "200 Lakeshore, Baie-D'Urfé"])('merges a cut frame with %s', (full) => {
+    expect(isSameStop(k(full.split(',')[0]!), k(full))).toBe(true);
+  });
+  it('adopts the full address so a cut frame cannot swallow two cities', () => {
+    const { stops } = mergeCaptured([], [k('200 Lakeshore'), k('200 Lakeshore Rd, Pointe-Claire'), k('200 Lakeshore Rd, Beaconsfield')]);
+    expect(stops.map((s) => s.rawAddress)).toEqual(['200 Lakeshore Rd, Pointe-Claire', '200 Lakeshore Rd, Beaconsfield']);
+  });
+  it.each(['Shelf 3 A', 'Bay 2 C'])('rejects %s', (row) => expect(parseRow(row)).toBeNull());
+});

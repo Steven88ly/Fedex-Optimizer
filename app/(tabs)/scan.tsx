@@ -3,7 +3,7 @@ import { Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'r
 import { useFocusEffect } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { createStop, formatMinutes, RouteSession, RouteStop } from '../../src/types/models';
-import { isSameStop, parseManifestText, parseRow } from '../../src/services/forgeOcrParser';
+import { fillsCutCity, isSameStop, parseManifestText, parseRow } from '../../src/services/forgeOcrParser';
 import { getActiveSession, listStops, replaceStops, startNewSession } from '../../src/db/repositories';
 import { assignShelves } from '../../src/services/shelfAssigner';
 import { buildSampleDorvalManifest } from '../../src/data/sampleDorvalManifest';
@@ -48,6 +48,10 @@ export default function ScanScreen() {
         const commitTimeMinutes = Math.min(e.commitTimeMinutes, p.commitTimeMinutes);
         next[idx] = {
           ...e,
+          // City was cut off the stored frame: take the full address (and re-geocode it, like an edit does).
+          ...(fillsCutCity(keyOf(e), p)
+            ? { rawAddress: p.rawAddress, normalizedAddress: p.normalizedAddress, latitude: null, longitude: null, geocodeFailed: false, sequenceNumber: 0 }
+            : {}),
           commitTimeMinutes,
           packageCount: Math.max(e.packageCount, p.packageCount),
           // A rescan that tightens the deadline (missed time → 10:30) invalidates the routed order.

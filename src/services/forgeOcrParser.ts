@@ -225,8 +225,9 @@ const NAME_WORD = /^(?:[a-z]|\d+(?:e|er|re|eme|ieme|st|nd|rd|th)$)/;
 const CITY_RE = new RegExp(
   '^(?:' +
     [
-      'montreal(?:[\\s-](?:ouest|nord|est))?', 'dorval', 'pointe[\\s-]claire', 'kirkland', 'beaconsfield', "baie[\\s-]d['’]?\\s?urfe",
-      '(?:sainte?|ste?)[\\s-]anne[\\s-]de[\\s-]bellevue', 'senneville', 'dollard[\\s-]des[\\s-]ormeaux', 'ddo', 'pierrefonds(?:[\\s-]roxboro)?',
+      'montreal(?:[\\s-](?:ouest|nord|est))?', 'dorval', 'pointe[\\s-]claire', 'kirkland', 'beaconsfield', "baie[\\s-](?:d['’]?\\s?)?urfe",
+      // Articles optional: normalized keys drop them ("dollard ormeaux") and cityCut matches against keys.
+      '(?:sainte?|ste?)[\\s-]anne[\\s-](?:de[\\s-])?bellevue', 'senneville', 'dollard[\\s-](?:des[\\s-])?ormeaux', 'ddo', 'pierrefonds(?:[\\s-]roxboro)?',
       'roxboro', "(?:l['’]?\\s?)?ile[\\s-]bizard", "(?:l['’]?\\s?)?ile[\\s-]perrot", 'lachine', 'lasalle', '(?:ville[\\s-])?(?:saint|st)[\\s-]laurent',
       'verdun', 'westmount', 'outremont', 'mont[\\s-]royal', 'tmr', 'cote[\\s-](?:saint|st)[\\s-]luc', 'hampstead', 'laval', 'longueuil',
       'anjou', '(?:saint|st)[\\s-]leonard', 'vaudreuil[\\s-]dorion', 'pincourt',
@@ -252,8 +253,9 @@ function typelessStreetRest(before: string, rest: string): string | null {
     const city = words.slice(n).join(' ');
     if (CITY_RE.test(stripAccents(city))) return ` ${name}, ${city}`;
   }
-  // Row is only "1234 Hymus" (+ postal code): one name word, optional French article. Not a city ("12 Dorval" is a stop label) or a direction ("Zone 4 Ouest").
-  const bare = /^\s+(?:(?:de|du|des|de\s+la)\s+)?([a-zà-ÿ'’.-]+)\s*(?:[a-z]\d[a-z]\s?-?\d[a-z]\d)?[\s.]*$/i.exec(rest);
+  // Row is only "1234 Hymus" (+ postal code): one 3+ letter name word ("Shelf 3 A" isn't), optional French article.
+  // Not a city ("12 Dorval" is a stop label) or a direction ("Zone 4 Ouest").
+  const bare = /^\s+(?:(?:de|du|des|de\s+la)\s+)?([a-zà-ÿ'’.-]{3,})\s*(?:[a-z]\d[a-z]\s?-?\d[a-z]\d)?[\s.]*$/i.exec(rest);
   if (bare && !NOT_A_STREET.test(bare[1]!) && !CITY_RE.test(stripAccents(bare[1]!)) && !DIRECTIONS[bare[1]!.toLowerCase()]) return rest;
   return null;
 }
@@ -376,6 +378,13 @@ const cityCut = (s: string, l: string) => l.startsWith(s + ' ') && s.includes(' 
 const keysMatch = (a: string, b: string) => similarity(a, b) >= DEDUP_SIMILARITY || cityCut(a, b) || cityCut(b, a);
 
 /**
+ * `incoming` matched `stored` and adds the city `stored` was missing: the merge must adopt incoming's address,
+ * else "200 Lakeshore" would swallow both "…, Pointe-Claire" and "…, Beaconsfield".
+ */
+export const fillsCutCity = (stored: Dedupable, incoming: Dedupable) =>
+  cityCut(withoutTypes(stored.normalizedAddress), withoutTypes(incoming.normalizedAddress));
+
+/**
  * Merges newly scanned stops into the captured list. Returns only net-new stops in `added`
  * (drives haptics + badge). A re-scan of an existing stop keeps the earlier commit time and
  * the larger package count (OCR may have missed the count on a partial frame).
@@ -392,6 +401,7 @@ export function mergeCaptured<T extends ParsedStop>(existing: T[], incoming: T[]
       const e = stops[idx]!;
       stops[idx] = {
         ...e,
+        ...(fillsCutCity(e, s) ? { rawAddress: s.rawAddress, normalizedAddress: s.normalizedAddress } : {}),
         commitTimeMinutes: Math.min(e.commitTimeMinutes, s.commitTimeMinutes),
         packageCount: Math.max(e.packageCount, s.packageCount),
       };
