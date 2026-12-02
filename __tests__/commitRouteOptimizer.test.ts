@@ -141,4 +141,14 @@ describe('re-optimizing mid-shift', () => {
     ]);
     expect([m!.isDelivered, m!.deliveredAt, m!.packageCount]).toEqual([false, null, 2]);
   });
+  it('handles co-located suites, all-delivered and all-unlocated routes', () => {
+    // Two suites in one tower: zero travel between them, one service time each, nothing late or lost.
+    const tower = optimizeRoute([stop('s1', 630, 45.5, -73.7), stop('s2', 630, 45.5, -73.7), stop('far', 1200, 45.6, -73.6)]);
+    expect(tower.stops.map((s) => s.id).slice(0, 2).sort()).toEqual(['s1', 's2']);
+    expect(Math.abs(tower.etaMinutes.s2! - tower.etaMinutes.s1!)).toBeCloseTo(3.5);
+    const done = optimizeRoute([stop('a', 630, 45.5, -73.7, { isDelivered: true, deliveredAt: '2' }), stop('b', 1200, null, null, { isDelivered: true, deliveredAt: '1' })]);
+    expect([done.stops.map((s) => s.id), done.lateStopIds, done.etaMinutes]).toEqual([['b', 'a'], [], {}]);
+    const lost = optimizeRoute([stop('x', 1200, null, null), stop('y', 630, null, null)]);
+    expect([lost.stops.map((s) => s.id), lost.lateStopIds]).toEqual([['y', 'x'], []]);
+  });
 });
