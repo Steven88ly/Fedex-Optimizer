@@ -1,4 +1,4 @@
-import { ALL_ZONES, assignShelves, filterChecklist } from '../src/services/shelfAssigner';
+import { ALL_ZONES, assignShelves, filterChecklist, relayout } from '../src/services/shelfAssigner';
 import { optimizeRoute } from '../src/services/commitRouteOptimizer';
 import { buildSampleDorvalManifest } from '../src/data/sampleDorvalManifest';
 import { createStop, RouteStop } from '../src/types/models';
@@ -33,6 +33,19 @@ describe('assignShelves', () => {
   it('is monotonic: zone index never decreases along the route', () => {
     const idx = assignShelves(seq(37)).map((s) => ALL_ZONES.indexOf(s.shelfZone));
     expect([...idx].sort((a, b) => a - b)).toEqual(idx);
+  });
+});
+
+describe('relayout', () => {
+  it('renumbers a routed list 1..n in route order and rebalances shelves after a delete', () => {
+    const out = relayout(seq(6).filter((s) => s.sequenceNumber !== 2).reverse());
+    expect(out.map((s) => s.rawAddress)).toEqual(['1 Rue X', '3 Rue X', '4 Rue X', '5 Rue X', '6 Rue X']);
+    expect(out.map((s) => s.sequenceNumber)).toEqual([1, 2, 3, 4, 5]);
+    expect(out.map((s) => s.shelfZone)).toEqual(ALL_ZONES.slice(0, 5));
+  });
+  it('leaves an unrouted list (any stop at sequence 0) untouched', () => {
+    const list = [...seq(3), createStop('s', { rawAddress: '9 Rue Y', normalizedAddress: '9 rue y' })];
+    expect(relayout(list)).toBe(list);
   });
 });
 

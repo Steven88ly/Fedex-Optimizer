@@ -5,7 +5,7 @@ import * as Haptics from 'expo-haptics';
 import { createStop, formatMinutes, RouteSession, RouteStop } from '../../src/types/models';
 import { fillsCutCity, isSameStop, parseManifestText, parseRow } from '../../src/services/forgeOcrParser';
 import { getActiveSession, listStops, replaceStops, startNewSession } from '../../src/db/repositories';
-import { assignShelves } from '../../src/services/shelfAssigner';
+import { relayout } from '../../src/services/shelfAssigner';
 import { buildSampleDorvalManifest } from '../../src/data/sampleDorvalManifest';
 import { StopEditModal } from '../../src/components/StopEditModal';
 import { tierColor } from '../../src/components/StopRowCard';
@@ -37,19 +37,23 @@ export default function ScanScreen() {
     const parsed = parseManifestText(pasted);
     if (!parsed.length) return Alert.alert('No stops found', 'Each line needs a civic number and a street (Rue, Boul, Ave, Ch, …).');
     const next = [...stops];
+    const keys = next.map(keyOf); // parsed once: re-parsing per comparison froze big pastes
     let added = 0;
     for (const p of parsed) {
-      const idx = next.findIndex((e) => isSameStop(keyOf(e), p));
+      const idx = keys.findIndex((k) => isSameStop(k, p));
       if (idx === -1) {
         next.push(createStop(session.id, p));
+        keys.push(p);
         added++;
       } else {
         const e = next[idx]!;
         const commitTimeMinutes = Math.min(e.commitTimeMinutes, p.commitTimeMinutes);
+        const cityFilled = fillsCutCity(keys[idx]!, p);
+        if (cityFilled) keys[idx] = p;
         next[idx] = {
           ...e,
           // City was cut off the stored frame: take the full address (and re-geocode it, like an edit does).
-          ...(fillsCutCity(keyOf(e), p)
+          ...(cityFilled
             ? { rawAddress: p.rawAddress, normalizedAddress: p.normalizedAddress, latitude: null, longitude: null, geocodeFailed: false, sequenceNumber: 0 }
             : {}),
           commitTimeMinutes,
@@ -141,18 +145,14 @@ export default function ScanScreen() {
         onClose={() => setEditing(null)}
         onDelete={async (s) => {
           if (!session) return;
-          // Same as the Load tab: a routed list is renumbered and its shelf bands rebalanced.
-          const rest = stops.filter((x) => x.id !== s.id);
-          const routed = rest.length > 0 && rest.every((x) => x.sequenceNumber > 0);
-          await replaceStops(session.id, routed ? assignShelves(rest.map((x, i) => ({ ...x, sequenceNumber: i + 1 }))) : rest);
+          await replaceStops(session.id, relayout(stops.filter((x) => x.id !== s.id)));
           setEditing(null);
           await reload();
         }}
         onSave={async (s) => {
           if (!session) return;
           const next = editing?.isNew ? [...stops, s] : stops.map((x) => (x.id === s.id ? s : x));
-          // An oversized flip must move the stop to/from Rear-Floor and rebalance the bands (Load tab does the same).
-          await replaceStops(session.id, next.every((x) => x.sequenceNumber > 0) ? assignShelves(next) : next);
+          await replaceStops(session.id, relayout(next));
           setEditing(null);
           await reload();
           if (editing?.isNew) await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);

@@ -42,7 +42,7 @@ export default function RouteScreen() {
   };
 
   const writeNote = async (stop: RouteStop, text: string) => {
-    await saveIntel(stop, text);
+    await saveIntel(stop, text, intel[stop.id]);
     setNoteFor(null);
     setIntel(await findIntelForStops(stops));
   };

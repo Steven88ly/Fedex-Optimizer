@@ -24,6 +24,15 @@ export function assignShelves(stops: RouteStop[]): RouteStop[] {
   }));
 }
 
+/**
+ * After an edit, delete or oversized flip: a fully routed list is renumbered 1..n in route order and its
+ * shelf bands rebalanced; an unrouted list (any sequenceNumber 0) is returned unchanged.
+ */
+export function relayout(stops: RouteStop[]): RouteStop[] {
+  if (!stops.length || stops.some((s) => s.sequenceNumber <= 0)) return stops;
+  return assignShelves(stops).map((s, i) => ({ ...s, sequenceNumber: i + 1 }));
+}
+
 /** Load checklist search: matches stop number, raw address or normalized address (accent/abbrev-insensitive). */
 export function filterChecklist(stops: RouteStop[], query: string): RouteStop[] {
   const q = query.trim();

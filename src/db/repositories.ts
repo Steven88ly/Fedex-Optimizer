@@ -122,16 +122,13 @@ export async function findIntelForStops(stops: RouteStop[]): Promise<Record<stri
   return out;
 }
 
-/** One note per address; saving again overwrites. Empty text deletes the note. */
-export async function saveIntel(stop: RouteStop, noteText: string): Promise<void> {
+/** One note per address; saving again overwrites. Empty text deletes `shown`, the note the stop displayed. */
+export async function saveIntel(stop: RouteStop, noteText: string, shown?: StopIntel): Promise<void> {
   const db = await getDb();
   const text = noteText.trim();
   if (!text) {
-    // Same match rule as findIntelForStops, so clearing a coordinate-matched banner actually removes it.
-    await db.runAsync(
-      "DELETE FROM stop_intel WHERE normalized_address = ? OR (coordinate_hash != '' AND coordinate_hash = ?)",
-      stop.normalizedAddress, coordinateHash(stop.latitude, stop.longitude) ?? '',
-    );
+    // By id: a coordinate match must not also take the own note of another suite at the same point.
+    if (shown) await db.runAsync('DELETE FROM stop_intel WHERE id = ?', shown.id);
     return;
   }
   await db.runAsync(

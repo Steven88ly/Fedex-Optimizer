@@ -3,7 +3,7 @@ import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Switch, Text
 import { useFocusEffect } from 'expo-router';
 import { formatMinutes, RouteSession, RouteStop } from '../../src/types/models';
 import { consolidateStops, optimizeRoute } from '../../src/services/commitRouteOptimizer';
-import { assignShelves, filterChecklist } from '../../src/services/shelfAssigner';
+import { assignShelves, filterChecklist, relayout } from '../../src/services/shelfAssigner';
 import { geocodeBatch } from '../../src/services/montrealGeocoder';
 import { getActiveSession, getCachedCoords, listStops, putCachedCoords, replaceStops } from '../../src/db/repositories';
 import { StopEditModal } from '../../src/components/StopEditModal';
@@ -66,7 +66,7 @@ export default function LoadScreen() {
   /** Oversized toggle re-runs shelf assignment for the whole route so bands stay even. */
   const toggleOversized = async (stop: RouteStop) => {
     if (!session) return;
-    const next = assignShelves(stops.map((s) => (s.id === stop.id ? { ...s, isOversized: !s.isOversized } : s)));
+    const next = relayout(stops.map((s) => (s.id === stop.id ? { ...s, isOversized: !s.isOversized } : s)));
     await replaceStops(session.id, next);
     setStops(next);
   };
@@ -118,17 +118,14 @@ export default function LoadScreen() {
         onClose={() => setEditing(null)}
         onDelete={async (s) => {
           if (!session) return;
-          const rest = stops.filter((x) => x.id !== s.id);
-          const next = optimized ? assignShelves(rest.map((x, i) => ({ ...x, sequenceNumber: i + 1 }))) : rest;
+          const next = relayout(stops.filter((x) => x.id !== s.id));
           await replaceStops(session.id, next);
           setStops(next);
           setEditing(null);
         }}
         onSave={async (s) => {
           if (!session) return;
-          const next = stops.map((x) => (x.id === s.id ? s : x));
-          // An oversized flip must move the stop to/from Rear-Floor and rebalance the bands, like the row Switch.
-          await replaceStops(session.id, next.every((x) => x.sequenceNumber > 0) ? assignShelves(next) : next);
+          await replaceStops(session.id, relayout(stops.map((x) => (x.id === s.id ? s : x))));
           setEditing(null);
           await reload();
         }}
