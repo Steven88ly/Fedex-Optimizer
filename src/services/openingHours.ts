@@ -47,25 +47,37 @@ function closingOf(times: string): number | 'closed' | null {
 
 /**
  * Today's closing time from an OSM `opening_hours` value, for JS weekday `weekday` (0 = Sunday).
- * Covers the common forms: "Mo-Fr 08:00-17:00; Sa 09:00-12:00", split days, "24/7", "off". Later rules override
- * earlier ones for the days they cover. Returns 'closed' when today is off or not listed, null when unparseable.
+ * Covers the common forms: "Mo-Fr 08:00-17:00; Sa 09:00-12:00", split days, "24/7", "off", and ", " between rules.
+ * Later rules override earlier ones for the days they cover; today not listed → 'closed'.
+ * A rule it can't read (dates, "Su[1]", "sunrise") may change today, so it is skipped and today is capped at the
+ * 17:00 default: a parsed earlier closing still counts. Nothing readable, or closed except for an unreadable rule → null.
  */
 export function closingMinutes(openingHours: string, weekday: number): number | 'closed' | null {
-  const rules = openingHours.split(';').map((r) => r.trim()).filter(Boolean);
-  if (!rules.length) return null;
+  const rules = openingHours
+    .split(/;|(?<=\d)\s*,\s*(?=[A-Za-z])/)
+    .map((r) => r.trim())
+    .filter(Boolean);
   let today: number | 'closed' = 'closed';
+  let parsed = 0;
+  let unreadable = false;
   for (const rule of rules) {
     if (rule === '24/7') {
       today = 1440;
+      parsed++;
       continue;
     }
     const m = DAY_RULE.exec(rule);
-    const days = m ? daysOf(m[1]!) : [0, 1, 2, 3, 4, 5, 6];
     const close = closingOf(m ? m[2]!.trim() : rule);
-    if (close === null) return null;
-    if (days.includes(weekday)) today = close;
+    if (close === null) {
+      unreadable = true;
+      continue;
+    }
+    parsed++;
+    if ((m ? daysOf(m[1]!) : [0, 1, 2, 3, 4, 5, 6]).includes(weekday)) today = close;
   }
-  return today;
+  if (!parsed) return null;
+  if (!unreadable) return today;
+  return today === 'closed' ? null : Math.min(today, DEFAULT_CLOSING_MINUTES);
 }
 
 /**

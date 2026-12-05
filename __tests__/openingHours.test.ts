@@ -17,6 +17,13 @@ describe('closingMinutes', () => {
     ['08:00-20:00', SU, 1200],
     ['Mo-Sa 18:00-02:00', MO, 1560],
     ['Mo-Fr 08:00-17:00; PH off', MO, 1020],
+    // An unrecognised rule no longer erases a parsed early closing; it caps today at the 17:00 default.
+    ['Mo-Fr 08:00-12:00; Dec 25 off', MO, 720],
+    ['Mo-Fr 08:00-19:00; Dec 25 off', MO, 1020],
+    ['Sa 10:00-14:00; Su[1] 10:00-12:00', SU, null],
+    // Comma between rules (OSM "additional rule" separator).
+    ['Mo-Fr 08:00-17:00, Sa 10:00-14:00', SA, 840],
+    ['Mo-Fr 08:00-17:00, Sa 10:00-14:00', MO, 1020],
     ['sunrise-sunset', MO, null],
     ['garbage', MO, null],
     ['', MO, null],
