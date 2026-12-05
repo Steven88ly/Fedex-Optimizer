@@ -3,15 +3,26 @@ import { ActivityIndicator, Alert, Pressable, SectionList, StyleSheet, Switch, T
 import { useFocusEffect } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import * as Haptics from 'expo-haptics';
-import { formatMinutes, RouteSession, RouteStop } from '../../src/types/models';
+import { DORVAL_STATION, formatMinutes, RouteSession, RouteStop } from '../../src/types/models';
 import { consolidateStops, optimizeRoute } from '../../src/services/commitRouteOptimizer';
 import { ALL_ZONES, assignShelves, filterChecklist, relayout } from '../../src/services/shelfAssigner';
 import { geocodeBatch } from '../../src/services/montrealGeocoder';
-import { getActiveSession, getCachedCoords, listStops, putCachedCoords, replaceStops } from '../../src/db/repositories';
+import { fetchTravelTimes } from '../../src/services/roadMatrix';
+import { closingsForDay, lookupBusinessHours } from '../../src/services/businessHours';
+import {
+  getActiveSession,
+  getBusinessHours,
+  getCachedCoords,
+  listStops,
+  putBusinessHours,
+  putCachedCoords,
+  replaceStops,
+} from '../../src/db/repositories';
 import { StopEditModal } from '../../src/components/StopEditModal';
 import { pressed, tierColor, type, useTheme } from '../../src/ui/theme';
 
 const cache = { get: getCachedCoords, put: putCachedCoords };
+const hoursCache = { get: getBusinessHours, put: putBusinessHours };
 
 export default function LoadScreen() {
   const c = useTheme();
@@ -45,10 +56,21 @@ export default function LoadScreen() {
         const co = coords.get(s.normalizedAddress);
         return co ? { ...s, ...co, geocodeFailed: false } : { ...s, geocodeFailed: true };
       });
+      const placed = located.filter((s) => Number.isFinite(s.latitude) && Number.isFinite(s.longitude)) as (RouteStop & { latitude: number; longitude: number })[];
+      setBusy('Getting road times…');
+      const road = await fetchTravelTimes([DORVAL_STATION, ...placed]);
+      setBusy('Checking business hours…');
+      const hours = await lookupBusinessHours(placed.filter((s) => !s.isDelivered), hoursCache);
+      const today = closingsForDay(hours.entries, new Date().getDay());
       setBusy('Optimizing…');
+      await new Promise((r) => setTimeout(r, 0)); // let the busy text render before the synchronous search
       // Mid-shift re-optimize plans the remaining stops from now, not from the 09:00 departure.
       const t = new Date();
-      const route = optimizeRoute(located, located.some((s) => s.isDelivered) ? { startMinutes: t.getHours() * 60 + t.getMinutes() } : {});
+      const route = optimizeRoute(located, {
+        ...(located.some((s) => s.isDelivered) ? { startMinutes: t.getHours() * 60 + t.getMinutes() } : {}),
+        travel: road.times,
+        closingMinutes: today.closing,
+      });
       const final = assignShelves(route.stops);
       await replaceStops(session.id, final);
       setStops(final);
@@ -56,6 +78,10 @@ export default function LoadScreen() {
       const failed = final.filter((s) => s.geocodeFailed).length;
       const notes = [
         stops.length !== merged.length && `${stops.length - merged.length} duplicate addresses merged.`,
+        road.offline && 'No connection: used straight-line distances.',
+        hours.offline && 'Business hours not checked (no connection).',
+        route.closedLateStopIds.length > 0 && `${route.closedLateStopIds.length} businesses reached after closing.`,
+        today.closedToday.length > 0 && `${today.closedToday.length} businesses closed today.`,
         route.lateStopIds.length > 0 && `${route.lateStopIds.length} stops projected past commit.`,
         failed > 0 && `${failed} addresses not located (red) — tap to correct, then optimize again.`,
       ].filter(Boolean);

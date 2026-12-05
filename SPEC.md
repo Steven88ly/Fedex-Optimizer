@@ -160,7 +160,7 @@ When implementing this specification autonomously on Windows:
    * Unit tests must verify:
      * French/English Quebec address normalization and Levenshtein deduplication (`1234 Boul. St-Jean` vs `1234 Boul Saint-Jean`).
      * OCR spatial row grouping with noisy bounding boxes and commit time parsing (`10:30`, `5:00 PM`, `17:00`, `EOD`).
-     * Route optimizer guaranteeing `10:30 AM` and `5:00 PM` stops are never scheduled after `8:00 PM` stops even if geographically closer.
+     * Route optimizer never reaching a business after its closing time when some order avoids it; commit times are a soft cost (superseded rule: see `docs/superpowers/specs/2026-12-04-route-algorithm-design.md`).
      * Shelf zone distribution across all 6 van zones and oversized `Rear-Floor` overrides.
    * Fix all TypeScript errors and failing Jest tests before proceeding.
 4. **Expo Go Compatibility & Mock Data Mode:**
