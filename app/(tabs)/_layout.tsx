@@ -1,11 +1,21 @@
-import { Tabs } from 'expo-router';
+import { NativeTabs } from 'expo-router/native-tabs';
 
+// The platform's own tab bar: system materials, transitions and accessibility for free.
 export default function TabsLayout() {
   return (
-    <Tabs screenOptions={{ tabBarActiveTintColor: '#4D148C', headerStyle: { backgroundColor: '#4D148C' }, headerTintColor: '#fff' }}>
-      <Tabs.Screen name="scan" options={{ title: 'Scan', tabBarLabel: '1 · Scan' }} />
-      <Tabs.Screen name="load" options={{ title: 'Load', tabBarLabel: '2 · Load' }} />
-      <Tabs.Screen name="route" options={{ title: 'Route', tabBarLabel: '3 · Route' }} />
-    </Tabs>
+    <NativeTabs>
+      <NativeTabs.Trigger name="scan">
+        <NativeTabs.Trigger.Icon sf="text.viewfinder" />
+        <NativeTabs.Trigger.Label>Scan</NativeTabs.Trigger.Label>
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="load">
+        <NativeTabs.Trigger.Icon sf={{ default: 'shippingbox', selected: 'shippingbox.fill' }} />
+        <NativeTabs.Trigger.Label>Load</NativeTabs.Trigger.Label>
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="route">
+        <NativeTabs.Trigger.Icon sf={{ default: 'car', selected: 'car.fill' }} />
+        <NativeTabs.Trigger.Label>Drive</NativeTabs.Trigger.Label>
+      </NativeTabs.Trigger>
+    </NativeTabs>
   );
 }

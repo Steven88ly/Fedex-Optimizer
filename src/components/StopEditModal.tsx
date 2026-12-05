@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Alert, Modal, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { DEFAULT_COMMIT_MINUTES, RouteStop, formatMinutes } from '../types/models';
 import { normalizeAddress, parseCommitTime } from '../services/forgeOcrParser';
+import { type, useTheme } from '../ui/theme';
 
 interface Props {
   /** Stop being edited, or a fresh stop for "add manually". null hides the modal. */
@@ -14,6 +15,7 @@ interface Props {
 
 /** Fix OCR typos, adjust commit time / package count, add or delete a stop. */
 export function StopEditModal({ stop, isNew, onSave, onDelete, onClose }: Props) {
+  const c = useTheme();
   const [address, setAddress] = useState('');
   const [commit, setCommit] = useState('');
   const [pkgs, setPkgs] = useState('1');
@@ -47,64 +49,68 @@ export function StopEditModal({ stop, isNew, onSave, onDelete, onClose }: Props)
       isOversized: oversized,
       // A corrected address must be re-geocoded on the next optimize.
       ...(addressChanged ? { latitude: null, longitude: null, geocodeFailed: false } : {}),
-      // New address/commit invalidates the route order; the Route tab then asks to re-optimize.
+      // New address/commit invalidates the route order; the Drive tab then asks to re-optimize.
       ...(addressChanged || commitTimeMinutes !== stop.commitTimeMinutes ? { sequenceNumber: 0 } : {}),
     });
   };
 
+  const field = [type.body, styles.input, { color: c.label }];
   return (
-    <Modal visible={!!stop} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.sheet}>
-          <Text style={styles.title}>{isNew ? 'Add stop' : 'Edit stop'}</Text>
-          <Text style={styles.label}>Address</Text>
-          <TextInput style={styles.input} value={address} onChangeText={setAddress} placeholder="1234 Boul. St-Jean, Pointe-Claire" autoFocus={isNew} accessibilityLabel="Address" />
+    <Modal visible={!!stop} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <View style={[styles.sheet, { backgroundColor: c.bg }]}>
+        <View style={styles.head}>
+          <Pressable onPress={onClose} hitSlop={12} accessibilityRole="button">
+            <Text style={[type.body, { color: c.blue }]}>Cancel</Text>
+          </Pressable>
+          <Text style={[type.headline, { color: c.label }]}>{isNew ? 'Add stop' : 'Edit stop'}</Text>
+          <Pressable onPress={save} hitSlop={12} accessibilityRole="button">
+            <Text style={[type.headline, { color: c.blue }]}>Save</Text>
+          </Pressable>
+        </View>
+
+        <View style={[styles.group, { backgroundColor: c.card }]}>
+          <TextInput style={field} value={address} onChangeText={setAddress} placeholder="1234 Boul. St-Jean, Pointe-Claire" placeholderTextColor={c.secondary} autoFocus={isNew} accessibilityLabel="Address" />
+        </View>
+
+        <View style={[styles.group, { backgroundColor: c.card }]}>
           <View style={styles.row}>
-            <View style={styles.flex}>
-              <Text style={styles.label}>Commit (10:30, 17:00, EOD)</Text>
-              <TextInput style={styles.input} value={commit} onChangeText={setCommit} autoCapitalize="characters" accessibilityLabel="Commit time" />
-            </View>
-            <View style={styles.flex}>
-              <Text style={styles.label}>Packages</Text>
-              <TextInput style={styles.input} value={pkgs} onChangeText={setPkgs} keyboardType="number-pad" accessibilityLabel="Package count" />
-            </View>
+            <Text style={[type.body, styles.label, { color: c.label }]}>Commit</Text>
+            <TextInput style={[field, styles.flex]} value={commit} onChangeText={setCommit} placeholder="10:30, 17:00, EOD" placeholderTextColor={c.secondary} autoCapitalize="characters" textAlign="right" accessibilityLabel="Commit time" />
           </View>
-          <View style={[styles.row, styles.center]}>
-            <Text style={styles.flex}>Oversized / heavy (Rear-Floor)</Text>
+          <View style={[styles.sep, { backgroundColor: c.separator }]} />
+          <View style={styles.row}>
+            <Text style={[type.body, styles.label, { color: c.label }]}>Packages</Text>
+            <TextInput style={[field, styles.flex]} value={pkgs} onChangeText={setPkgs} keyboardType="number-pad" textAlign="right" accessibilityLabel="Package count" />
+          </View>
+          <View style={[styles.sep, { backgroundColor: c.separator }]} />
+          <View style={styles.row}>
+            <Text style={[type.body, styles.flex, { color: c.label }]}>Oversized · Rear-Floor</Text>
             <Switch value={oversized} onValueChange={setOversized} accessibilityLabel="Oversized" />
           </View>
-          <View style={styles.row}>
-            {!isNew && stop && (
-              <Pressable style={[styles.btn, styles.danger]} onPress={() => onDelete(stop)} accessibilityRole="button">
-                <Text style={styles.btnText}>Delete</Text>
-              </Pressable>
-            )}
-            <View style={styles.flex} />
-            <Pressable style={[styles.btn, styles.secondary]} onPress={onClose} accessibilityRole="button">
-              <Text style={styles.secondaryText}>Cancel</Text>
-            </Pressable>
-            <Pressable style={styles.btn} onPress={save} accessibilityRole="button">
-              <Text style={styles.btnText}>Save</Text>
-            </Pressable>
-          </View>
         </View>
+
+        {!isNew && stop && (
+          <Pressable
+            onPress={() => Alert.alert('Delete this stop?', stop.rawAddress, [{ text: 'Cancel', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: () => onDelete(stop) }])}
+            style={[styles.group, styles.deleteBtn, { backgroundColor: c.card }]}
+            accessibilityRole="button"
+          >
+            <Text style={[type.body, { color: c.red }]}>Delete stop</Text>
+          </Pressable>
+        )}
       </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.4)' },
-  sheet: { backgroundColor: '#fff', padding: 20, borderTopLeftRadius: 16, borderTopRightRadius: 16, gap: 8 },
-  title: { fontSize: 18, fontWeight: '700', marginBottom: 4 },
-  label: { color: '#555', fontSize: 12 },
-  input: { borderWidth: 1, borderColor: '#ccc', borderRadius: 8, padding: 10, fontSize: 16 },
-  row: { flexDirection: 'row', gap: 12, marginTop: 4 },
-  center: { alignItems: 'center' },
+  sheet: { flex: 1, padding: 16, gap: 20 },
+  head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 },
+  group: { borderRadius: 12, paddingHorizontal: 16, overflow: 'hidden' },
+  row: { flexDirection: 'row', alignItems: 'center', minHeight: 48, gap: 12 },
+  label: { width: 96 },
   flex: { flex: 1 },
-  btn: { backgroundColor: '#4D148C', paddingVertical: 10, paddingHorizontal: 16, borderRadius: 8 },
-  btnText: { color: '#fff', fontWeight: '600' },
-  danger: { backgroundColor: '#C62828' },
-  secondary: { backgroundColor: '#eee' },
-  secondaryText: { color: '#333', fontWeight: '600' },
+  input: { minHeight: 48, paddingVertical: 12 },
+  sep: { height: StyleSheet.hairlineWidth },
+  deleteBtn: { minHeight: 48, justifyContent: 'center', alignItems: 'center' },
 });

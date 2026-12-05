@@ -5,16 +5,25 @@
     "scheme": "fedexcompanion",
     "version": "0.1.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.local.fedexroutecompanion",
       "infoPlist": {
-        "LSApplicationQueriesSchemes": ["comgooglemaps"],
-        "NSLocationWhenInUseUsageDescription": "Shows your position on the route map."
+        "LSApplicationQueriesSchemes": [
+          "comgooglemaps"
+        ],
+        "NSLocationWhenInUseUsageDescription": "Shows your position on the route map.",
+        "CADisableMinimumFrameDurationOnPhone": true
       }
     },
-    "plugins": ["expo-router", "expo-sqlite", "expo-status-bar"],
-    "experiments": { "typedRoutes": false }
+    "plugins": [
+      "expo-router",
+      "expo-sqlite",
+      "expo-status-bar"
+    ],
+    "experiments": {
+      "typedRoutes": false
+    }
   }
 }

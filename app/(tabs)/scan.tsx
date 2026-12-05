@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { createStop, formatMinutes, RouteSession, RouteStop } from '../../src/types/models';
@@ -8,12 +8,14 @@ import { getActiveSession, listStops, replaceStops, startNewSession } from '../.
 import { relayout } from '../../src/services/shelfAssigner';
 import { buildSampleDorvalManifest } from '../../src/data/sampleDorvalManifest';
 import { StopEditModal } from '../../src/components/StopEditModal';
-import { tierColor } from '../../src/components/StopRowCard';
+import { SymbolView } from 'expo-symbols';
+import { pressed, tierColor, type, useTheme } from '../../src/ui/theme';
 
 // Dedup key for an already-stored stop (civic + unit come from re-parsing its raw address).
 const keyOf = (s: RouteStop) => parseRow(s.rawAddress) ?? { normalizedAddress: s.normalizedAddress, civicNumber: '', unit: null };
 
 export default function ScanScreen() {
+  const c = useTheme();
   const [session, setSession] = useState<RouteSession | null>(null);
   const [stops, setStops] = useState<RouteStop[]>([]);
   const [pasted, setPasted] = useState('');
@@ -34,6 +36,7 @@ export default function ScanScreen() {
   /** Merge parsed rows; haptic + badge bump only when net-new stops lock in. */
   const ingestText = async () => {
     if (!session) return;
+    Keyboard.dismiss();
     const parsed = parseManifestText(pasted);
     if (!parsed.length) return Alert.alert('No stops found', 'Each line needs a civic number and a street (Rue, Boul, Ave, Ch, …).');
     const next = [...stops];
@@ -91,52 +94,92 @@ export default function ScanScreen() {
       { text: 'New shift', style: 'destructive', onPress: async () => { await startNewSession(); await reload(); } },
     ]);
 
-  return (
-    <View style={styles.screen}>
-      <View style={styles.badgeRow}>
-        <Text style={styles.badge} accessibilityLiveRegion="polite">{stops.length} Stops Captured</Text>
-        <Pressable onPress={newShift} accessibilityRole="button"><Text style={styles.link}>New shift</Text></Pressable>
-      </View>
-
-      <Pressable style={styles.sampleBtn} onPress={loadSample} accessibilityRole="button">
-        <Text style={styles.sampleText}>Load Sample Dorval Manifest (25 Stops)</Text>
-      </Pressable>
-
-      <Text style={styles.hint}>
-        Live frame OCR needs a dev build. In Expo Go: long-press the box below → Scan Text and aim at the Forge screen, or copy from the Camera app's Live Text and paste.
-      </Text>
-      <TextInput
-        style={styles.paste}
-        value={pasted}
-        onChangeText={setPasted}
-        placeholder={'1234 Boul. St-Jean, Pointe-Claire 10:30 2 PKG\n455 Boul. Fénelon EOD'}
-        multiline
-        accessibilityLabel="Pasted Forge manifest text"
-      />
-      <View style={styles.row}>
-        <Pressable style={[styles.btn, !pasted.trim() && styles.disabled]} disabled={!pasted.trim()} onPress={ingestText} accessibilityRole="button">
-          <Text style={styles.btnText}>Parse stops</Text>
+  const header = (
+    // Multiline paste box: Return adds a line, so a tap outside is the way to put the keyboard away.
+    <Pressable onPress={Keyboard.dismiss} accessible={false} style={styles.header}>
+      <View style={styles.titleRow}>
+        <Text style={[type.largeTitle, styles.flex, { color: c.label }]}>Scan</Text>
+        <Pressable onPress={newShift} hitSlop={12} accessibilityRole="button">
+          <Text style={[type.body, { color: c.blue }]}>New shift</Text>
         </Pressable>
+      </View>
+      <Text style={[type.title2, styles.count, { color: c.label }]} accessibilityLiveRegion="polite">
+        {stops.length} <Text style={{ color: c.secondary }}>{stops.length === 1 ? 'stop' : 'stops'} captured</Text>
+      </Text>
+
+      <View style={[styles.card, { backgroundColor: c.card }]}>
+        <TextInput
+          style={[type.body, styles.paste, { color: c.label }]}
+          value={pasted}
+          onChangeText={setPasted}
+          placeholder={'Paste or scan the Forge list…\n1234 Boul. St-Jean, Pointe-Claire 10:30 2 PKG'}
+          placeholderTextColor={c.secondary}
+          multiline
+          accessibilityLabel="Pasted Forge manifest text"
+        />
         <Pressable
-          style={[styles.btn, styles.secondary]}
+          style={pressed([styles.primary, { backgroundColor: c.accent }, !pasted.trim() && styles.disabled])}
+          disabled={!pasted.trim()}
+          onPress={ingestText}
+          accessibilityRole="button"
+        >
+          <Text style={[type.headline, { color: c.onAccent }]}>Add stops</Text>
+        </Pressable>
+      </View>
+      <Text style={[type.footnote, styles.hint, { color: c.secondary }]}>
+        In the box, long-press → Scan Text and aim at the Forge screen, or paste Live Text from the Camera app.
+      </Text>
+
+      <View style={styles.pills}>
+        <Pressable
+          style={pressed([styles.pill, { backgroundColor: c.fill }])}
           onPress={() => session && setEditing({ stop: createStop(session.id, { rawAddress: '', normalizedAddress: '' }), isNew: true })}
           accessibilityRole="button"
         >
-          <Text style={styles.secondaryText}>+ Add manually</Text>
+          <SymbolView name="plus" size={15} tintColor={c.blue} />
+          <Text style={[type.subhead, { color: c.blue }]}>Add manually</Text>
+        </Pressable>
+        <Pressable style={pressed([styles.pill, { backgroundColor: c.fill }])} onPress={loadSample} accessibilityRole="button">
+          <SymbolView name="shippingbox" size={15} tintColor={c.blue} />
+          <Text style={[type.subhead, { color: c.blue }]}>Sample route (25)</Text>
         </Pressable>
       </View>
+      {stops.length > 0 && <Text style={[type.footnote, styles.section, { color: c.secondary }]}>CAPTURED</Text>}
+    </Pressable>
+  );
 
+  return (
+    <View style={[styles.screen, { backgroundColor: c.bg }]}>
       <FlatList
         data={stops}
         keyExtractor={(s) => s.id}
-        renderItem={({ item }) => (
-          <Pressable style={styles.item} onPress={() => setEditing({ stop: item, isNew: false })} accessibilityRole="button" accessibilityHint="Edit stop">
-            <View style={[styles.dot, { backgroundColor: tierColor(item) }]} />
-            <Text style={styles.itemAddr} numberOfLines={1}>{item.rawAddress}</Text>
-            <Text style={styles.itemMeta}>{formatMinutes(item.commitTimeMinutes)} · {item.packageCount}📦{item.isOversized ? ' ⬛' : ''}</Text>
+        ListHeaderComponent={header}
+        contentInsetAdjustmentBehavior="automatic"
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.list}
+        renderItem={({ item, index }) => (
+          <Pressable
+            style={pressed([
+              styles.item,
+              { backgroundColor: c.card },
+              index === 0 && styles.first,
+              index === stops.length - 1 && styles.last,
+            ])}
+            onPress={() => setEditing({ stop: item, isNew: false })}
+            accessibilityRole="button"
+            accessibilityHint="Edit stop"
+          >
+            <View style={[styles.dot, { backgroundColor: tierColor(item, c) }]} />
+            <Text style={[type.body, styles.flex, { color: c.label }]} numberOfLines={1}>{item.rawAddress}</Text>
+            <Text style={[type.subhead, styles.meta, { color: c.secondary }]}>
+              {formatMinutes(item.commitTimeMinutes)} · {item.packageCount}
+              {item.isOversized ? ' · Big' : ''}
+            </Text>
           </Pressable>
         )}
-        ListEmptyComponent={<Text style={styles.empty}>No stops yet.</Text>}
+        ItemSeparatorComponent={() => <View style={[styles.sep, { backgroundColor: c.separator }]} />}
+        ListEmptyComponent={<Text style={[type.subhead, styles.empty, { color: c.secondary }]}>No stops yet. Paste the Forge list above, or try the sample route.</Text>}
       />
 
       <StopEditModal
@@ -163,23 +206,25 @@ export default function ScanScreen() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f4f4f6', padding: 12, gap: 8 },
-  badgeRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  badge: { backgroundColor: '#FF6600', color: '#fff', fontWeight: '800', fontSize: 16, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, overflow: 'hidden' },
-  link: { color: '#4D148C', fontWeight: '600' },
-  sampleBtn: { backgroundColor: '#4D148C', padding: 14, borderRadius: 10, alignItems: 'center' },
-  sampleText: { color: '#fff', fontWeight: '800', fontSize: 16 },
-  hint: { color: '#666', fontSize: 12 },
-  paste: { backgroundColor: '#fff', borderRadius: 8, borderWidth: 1, borderColor: '#ddd', padding: 10, minHeight: 80, maxHeight: 140, textAlignVertical: 'top' },
-  row: { flexDirection: 'row', gap: 8 },
-  btn: { flex: 1, backgroundColor: '#4D148C', padding: 10, borderRadius: 8, alignItems: 'center' },
-  btnText: { color: '#fff', fontWeight: '600' },
-  disabled: { opacity: 0.4 },
-  secondary: { backgroundColor: '#e3e3e8' },
-  secondaryText: { color: '#333', fontWeight: '600' },
-  item: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#fff', padding: 10, borderRadius: 8, marginTop: 6 },
+  screen: { flex: 1 },
+  flex: { flex: 1 },
+  list: { paddingHorizontal: 16, paddingBottom: 32 },
+  header: { gap: 12, paddingTop: 8 },
+  titleRow: { flexDirection: 'row', alignItems: 'center' },
+  count: { fontVariant: ['tabular-nums'], marginTop: -6 },
+  card: { borderRadius: 16, padding: 12, gap: 10 },
+  paste: { minHeight: 96, maxHeight: 180, textAlignVertical: 'top', paddingHorizontal: 4 },
+  primary: { minHeight: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  disabled: { opacity: 0.35 },
+  hint: { paddingHorizontal: 4, marginTop: -4 },
+  pills: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, minHeight: 40, borderRadius: 20 },
+  section: { marginTop: 12, marginBottom: -4, paddingHorizontal: 4 },
+  item: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, minHeight: 50 },
+  first: { borderTopLeftRadius: 12, borderTopRightRadius: 12, marginTop: 12 },
+  last: { borderBottomLeftRadius: 12, borderBottomRightRadius: 12 },
+  sep: { height: StyleSheet.hairlineWidth, marginLeft: 36 },
   dot: { width: 10, height: 10, borderRadius: 5 },
-  itemAddr: { flex: 1, fontSize: 15 },
-  itemMeta: { color: '#555', fontSize: 13 },
-  empty: { textAlign: 'center', color: '#888', marginTop: 24 },
+  meta: { fontVariant: ['tabular-nums'] },
+  empty: { textAlign: 'center', marginTop: 32, paddingHorizontal: 24 },
 });
