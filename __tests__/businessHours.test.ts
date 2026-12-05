@@ -115,3 +115,11 @@ describe('closingsForDay', () => {
     expect(r).toEqual({ closing: { biz: 720 }, closedToday: ['shut'] });
   });
 });
+
+describe('lookupBusinessHours with a hanging connection', () => {
+  it('gives up on each server after the timeout and continues without hours', async () => {
+    const stop = { normalizedAddress: '1 rue x', latitude: 45.47, longitude: -73.8 };
+    const r = await lookupBusinessHours([stop], { get: async () => null, put: async () => {} }, { fetcher: () => new Promise(() => {}), timeoutMs: 20 });
+    expect(r.offline).toBe(true);
+  });
+});

@@ -1,6 +1,7 @@
 import { haversineKm } from './commitRouteOptimizer';
 import { normalizeAddress } from './forgeOcrParser';
 import { businessClosing, isStale, type BusinessEntry } from './openingHours';
+import { REQUEST_TIMEOUT_MS, withTimeout } from './roadMatrix';
 
 export interface BusinessHoursCache {
   get(normalizedAddress: string): Promise<BusinessEntry | null>;
@@ -76,16 +77,21 @@ export function matchPlaces(stop: HoursTarget, elements: OsmElement[]): Pick<Bus
   return { name: places.map((t) => t.name).join('; '), openingHours: places.map((t) => t.opening_hours ?? '').join('\n') };
 }
 
-async function queryOverpass(query: string, fetcher: HttpFetcher): Promise<OsmElement[] | null> {
+async function queryOverpass(query: string, fetcher: HttpFetcher, timeoutMs: number): Promise<OsmElement[] | null> {
   for (const url of SERVERS) {
     try {
-      const res = await fetcher(url, {
-        method: 'POST',
-        headers: { 'User-Agent': 'RouteCompanion/0.1', 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: `data=${encodeURIComponent(query)}`,
-      });
-      if (!res.ok) continue;
-      const body = (await res.json()) as { elements?: OsmElement[]; remark?: string };
+      const body = await withTimeout(
+        (async () => {
+          const res = await fetcher(url, {
+            method: 'POST',
+            headers: { 'User-Agent': 'RouteCompanion/0.1', 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: `data=${encodeURIComponent(query)}`,
+          });
+          return res.ok ? ((await res.json()) as { elements?: OsmElement[]; remark?: string }) : null;
+        })(),
+        timeoutMs,
+      );
+      if (!body) continue;
       // Overpass reports timeouts and memory errors in `remark` with a 200 and partial or empty elements.
       if (!Array.isArray(body.elements) || /error/i.test(body.remark ?? '')) continue;
       return body.elements;
@@ -104,7 +110,7 @@ async function queryOverpass(query: string, fetcher: HttpFetcher): Promise<OsmEl
 export async function lookupBusinessHours(
   stops: HoursTarget[],
   cache: BusinessHoursCache,
-  opts: { fetcher?: HttpFetcher; now?: Date } = {},
+  opts: { fetcher?: HttpFetcher; now?: Date; timeoutMs?: number } = {},
 ): Promise<{ entries: Map<string, BusinessEntry>; offline: boolean }> {
   const now = opts.now ?? new Date();
   const entries = new Map<string, BusinessEntry>();
@@ -116,7 +122,7 @@ export async function lookupBusinessHours(
   }
   if (!todo.length) return { entries, offline: false };
 
-  const elements = await queryOverpass(overpassQuery(todo), opts.fetcher ?? fetch);
+  const elements = await queryOverpass(overpassQuery(todo), opts.fetcher ?? fetch, opts.timeoutMs ?? REQUEST_TIMEOUT_MS);
   if (!elements) return { entries, offline: true };
   for (const s of todo) {
     const entry: BusinessEntry = { ...matchPlaces(s, elements), fetchedAt: now.toISOString() };

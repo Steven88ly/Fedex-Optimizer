@@ -72,3 +72,10 @@ describe('fetchTravelTimes', () => {
     expect([calls.length, r.offline]).toEqual([0, false]);
   });
 });
+
+describe('fetchTravelTimes with a hanging connection', () => {
+  it('gives up after the timeout and falls back to straight line', async () => {
+    const r = await fetchTravelTimes([p(0), p(1)], { fetcher: () => new Promise(() => {}), sleep: noSleep, timeoutMs: 20 });
+    expect(r.offline).toBe(true);
+  });
+});

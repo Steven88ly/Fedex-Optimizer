@@ -4,6 +4,15 @@ import type { Fetcher } from './montrealGeocoder';
 /** The public OSRM server caps a table request at 100 coordinates: two blocks of 50 per request. */
 const BLOCK_SIZE = 50;
 const OSRM_GAP_MS = 1100; // public demo server: ~1 request/second
+/** A weak signal can leave a request hanging; past this, treat it as no connection. */
+export const REQUEST_TIMEOUT_MS = 15_000;
+
+/** Rejects if `p` hasn't settled within `ms`. */
+export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('timeout')), ms)));
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
 
 /** Road times from an OSRM duration table (seconds). Same point → 0; null cell or unknown point → straight line. */
 export function matrixTimes(points: LatLng[], seconds: (number | null)[][]): TravelTimes {
@@ -26,7 +35,7 @@ export function matrixTimes(points: LatLng[], seconds: (number | null)[][]): Tra
  */
 export async function fetchTravelTimes(
   points: LatLng[],
-  opts: { fetcher?: Fetcher; sleep?: (ms: number) => Promise<void>; blockSize?: number } = {},
+  opts: { fetcher?: Fetcher; sleep?: (ms: number) => Promise<void>; blockSize?: number; timeoutMs?: number } = {},
 ): Promise<{ times: TravelTimes; offline: boolean }> {
   const fetcher = opts.fetcher ?? fetch;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -44,11 +53,16 @@ export async function fetchTravelTimes(
     for (const [n, idx] of pairs.entries()) {
       if (n > 0) await sleep(OSRM_GAP_MS);
       const coords = idx.map((i) => `${pts[i]!.longitude},${pts[i]!.latitude}`).join(';');
-      const res = await fetcher(`https://router.project-osrm.org/table/v1/driving/${coords}?annotations=duration`, {
-        headers: { 'User-Agent': 'RouteCompanion/0.1' },
-      });
-      if (!res.ok) throw new Error(`OSRM table HTTP error`);
-      const body = (await res.json()) as { code?: string; durations?: (number | null)[][] };
+      const body = await withTimeout(
+        (async () => {
+          const res = await fetcher(`https://router.project-osrm.org/table/v1/driving/${coords}?annotations=duration`, {
+            headers: { 'User-Agent': 'RouteCompanion/0.1' },
+          });
+          if (!res.ok) throw new Error('OSRM table HTTP error');
+          return (await res.json()) as { code?: string; durations?: (number | null)[][] };
+        })(),
+        opts.timeoutMs ?? REQUEST_TIMEOUT_MS,
+      );
       if (body.code !== 'Ok' || !Array.isArray(body.durations)) throw new Error(`OSRM table: ${body.code}`);
       idx.forEach((from, r) => idx.forEach((to, c) => (seconds[from]![to] = body.durations![r]?.[c] ?? null)));
     }
