@@ -13,7 +13,7 @@ describe('overpassQuery', () => {
     expect(q).toContain('["addr:housenumber"="1234"]');
     expect(q).toContain('around:25,45.48,-73.81');
     expect(q).toMatch(/^\[out:json\]/);
-    expect(q).toMatch(/out tags center;$/);
+    expect(q).toMatch(/out tags bb;$/);
   });
 });
 
@@ -28,8 +28,22 @@ describe('matchPlaces', () => {
     expect(matchPlaces(stop, [el(1, 200, { name: 'Far', shop: 'bakery', 'addr:housenumber': '1300', 'addr:street': 'Boulevard Hymus' })]).name).toBeNull();
   });
   it('accepts an office 200 m away tagged with the same civic number and street', () => {
-    const r = matchPlaces(stop, [{ type: 'way', id: 9, center: { lat: stop.latitude + 200 * M, lon: stop.longitude }, tags: { name: 'Acme', office: 'company', 'addr:housenumber': '1234', 'addr:street': 'Boulevard Hymus' } }]);
+    const r = matchPlaces(stop, [{ type: 'way', id: 9, bounds: { minlat: stop.latitude + 200 * M, maxlat: stop.latitude + 210 * M, minlon: stop.longitude, maxlon: stop.longitude }, tags: { name: 'Acme', office: 'company', 'addr:housenumber': '1234', 'addr:street': 'Boulevard Hymus' } }]);
     expect(r.name).toBe('Acme');
+  });
+  it('takes a large building whose outline is within 25 m even when its middle is ~120 m away', () => {
+    // Warehouse footprint from 10 m to 250 m north of the stop: Overpass matched its edge, not its middle.
+    const bounds = { minlat: stop.latitude + 10 * M, maxlat: stop.latitude + 250 * M, minlon: stop.longitude - 0.001, maxlon: stop.longitude + 0.001 };
+    const r = matchPlaces(stop, [{ type: 'way', id: 7, bounds, tags: { name: 'Entrepôt', industrial: 'warehouse', opening_hours: 'Mo-Fr 07:00-12:00' } }]);
+    expect(r).toEqual({ name: 'Entrepôt', openingHours: 'Mo-Fr 07:00-12:00' });
+  });
+  it('takes a building the stop is inside', () => {
+    const bounds = { minlat: stop.latitude - 0.001, maxlat: stop.latitude + 0.001, minlon: stop.longitude - 0.002, maxlon: stop.longitude + 0.002 };
+    expect(matchPlaces(stop, [{ type: 'way', id: 8, bounds, tags: { name: 'Mall', shop: 'mall' } }]).name).toBe('Mall');
+  });
+  it('ignores a building whose nearest edge is 60 m away', () => {
+    const bounds = { minlat: stop.latitude + 60 * M, maxlat: stop.latitude + 100 * M, minlon: stop.longitude - 0.001, maxlon: stop.longitude + 0.001 };
+    expect(matchPlaces(stop, [{ type: 'way', id: 9, bounds, tags: { name: 'Far', office: 'x' } }]).name).toBeNull();
   });
   it('ignores the same civic number on another street', () => {
     expect(matchPlaces(stop, [el(1, 200, { name: 'X', office: 'company', 'addr:housenumber': '1234', 'addr:street': 'Avenue Avro' })]).name).toBeNull();

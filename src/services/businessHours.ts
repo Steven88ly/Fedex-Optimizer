@@ -24,8 +24,17 @@ export interface OsmElement {
   id: number;
   lat?: number;
   lon?: number;
-  center?: { lat: number; lon: number };
+  /** Ways and relations (`out bb`): their bounding box. */
+  bounds?: { minlat: number; minlon: number; maxlat: number; maxlon: number };
   tags?: Record<string, string>;
+}
+
+/** Metres from the stop to an element: to a node's point, or to the nearest edge of a way's box (0 inside it). */
+function metresTo(stop: HoursTarget, e: OsmElement): number | null {
+  const b = e.bounds;
+  const lat = b ? Math.min(Math.max(stop.latitude, b.minlat), b.maxlat) : e.lat;
+  const lon = b ? Math.min(Math.max(stop.longitude, b.minlon), b.maxlon) : e.lon;
+  return lat == null || lon == null ? null : haversineKm(stop, { latitude: lat, longitude: lon }) * 1000;
 }
 
 /** Main Overpass server, then one mirror. */
@@ -41,7 +50,10 @@ const NOT_A_BUSINESS = new Set(['parking', 'parking_entrance', 'post_box', 'benc
 /** Leading civic number of a normalized address ("1234a boul hymus" → "1234a"). */
 const civicOf = (normalizedAddress: string) => /^(\d{1,6}[a-z]?)\b/.exec(normalizedAddress)?.[1];
 
-/** One batched query: named businesses within 25 m of each stop, or named places with its civic number nearby. */
+/**
+ * One batched query: named businesses within 25 m of each stop, or named places with its civic number nearby.
+ * `out bb` (not `out center`) so a large building matched by its edge can be re-checked by its edge.
+ */
 export function overpassQuery(stops: HoursTarget[]): string {
   const parts = stops.flatMap((s) => {
     const at = `${s.latitude},${s.longitude}`;
@@ -51,7 +63,7 @@ export function overpassQuery(stops: HoursTarget[]): string {
       ...(civic ? [`nwr(around:${SAME_ADDRESS_M},${at})["addr:housenumber"="${civic}"][name];`] : []),
     ];
   });
-  return `[out:json][timeout:${OVERPASS_SERVER_TIMEOUT_S}];(${parts.join('')});out tags center;`;
+  return `[out:json][timeout:${OVERPASS_SERVER_TIMEOUT_S}];(${parts.join('')});out tags bb;`;
 }
 
 function isBusiness(tags: Record<string, string>): boolean {
@@ -65,10 +77,8 @@ export function matchPlaces(stop: HoursTarget, elements: OsmElement[]): Pick<Bus
   const places: Record<string, string>[] = [];
   for (const e of elements) {
     const tags = e.tags ?? {};
-    const lat = e.lat ?? e.center?.lat;
-    const lon = e.lon ?? e.center?.lon;
-    if (!tags.name || !isBusiness(tags) || lat == null || lon == null || seen.has(`${e.type}/${e.id}`)) continue;
-    const metres = haversineKm(stop, { latitude: lat, longitude: lon }) * 1000;
+    const metres = metresTo(stop, e);
+    if (!tags.name || !isBusiness(tags) || metres == null || seen.has(`${e.type}/${e.id}`)) continue;
     const street = tags['addr:street'] ? normalizeAddress(tags['addr:street']) : '';
     const sameAddress =
       !!civic && tags['addr:housenumber']?.toLowerCase() === civic && !!street && stop.normalizedAddress.includes(street) && metres <= SAME_ADDRESS_M;
