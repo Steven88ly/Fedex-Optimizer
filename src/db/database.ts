@@ -66,6 +66,13 @@ const MIGRATIONS: (string | ((db: SQLite.SQLiteDatabase) => Promise<void>))[] = 
   rekeyAddresses,
   // v3: trailing province/country ("qc", "quebec", "canada") dropped.
   rekeyAddresses,
+  // v4: business closing times from OpenStreetMap; name NULL = no business at that address.
+  `CREATE TABLE IF NOT EXISTS business_hours (
+     normalized_address TEXT PRIMARY KEY NOT NULL,
+     name TEXT,
+     opening_hours TEXT,
+     fetched_at TEXT NOT NULL
+   );`,
 ];
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;

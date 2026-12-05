@@ -64,3 +64,13 @@ it('re-keying migration merges colliding drop notes instead of dropping one', as
   await load().findIntelForStops([]); // re-runs v2 + v3
   expect(notes()).toEqual([{ a: newKey, t: 'Buzzer 5 • Dock A' }]);
 });
+
+it('business hours cache round-trips entries, including "no business found"', async () => {
+  const repo = load();
+  expect(await repo.getBusinessHours('1234 boul hymus')).toBeNull();
+  await repo.putBusinessHours('1234 boul hymus', { name: 'A; B', openingHours: 'Mo-Fr 08:00-17:00\n', fetchedAt: '2026-12-01T00:00:00Z' });
+  await repo.putBusinessHours('55 ave avro', { name: null, openingHours: null, fetchedAt: '2026-12-01T00:00:00Z' });
+  await repo.putBusinessHours('55 ave avro', { name: null, openingHours: null, fetchedAt: '2026-12-02T00:00:00Z' });
+  expect(await repo.getBusinessHours('1234 boul hymus')).toEqual({ name: 'A; B', openingHours: 'Mo-Fr 08:00-17:00\n', fetchedAt: '2026-12-01T00:00:00Z' });
+  expect(await repo.getBusinessHours('55 ave avro')).toEqual({ name: null, openingHours: null, fetchedAt: '2026-12-02T00:00:00Z' });
+});

@@ -1,6 +1,7 @@
 import { getDb } from './database';
 import { coordinateHash, newId, RouteSession, RouteStop, ShelfZone, StopIntel } from '../types/models';
 import type { LatLng } from '../services/commitRouteOptimizer';
+import type { BusinessEntry } from '../services/openingHours';
 
 interface StopRow {
   id: string;
@@ -153,5 +154,22 @@ export async function putCachedCoords(normalizedAddress: string, c: LatLng): Pro
   await (await getDb()).runAsync(
     'INSERT OR REPLACE INTO geocode_cache (normalized_address, latitude, longitude, resolved_at) VALUES (?, ?, ?, ?)',
     normalizedAddress, c.latitude, c.longitude, new Date().toISOString(),
+  );
+}
+
+// ---------------------------------------------------------------- business hours cache
+
+export async function getBusinessHours(normalizedAddress: string): Promise<BusinessEntry | null> {
+  const row = await (await getDb()).getFirstAsync<{ name: string | null; opening_hours: string | null; fetched_at: string }>(
+    'SELECT name, opening_hours, fetched_at FROM business_hours WHERE normalized_address = ?',
+    normalizedAddress,
+  );
+  return row ? { name: row.name, openingHours: row.opening_hours, fetchedAt: row.fetched_at } : null;
+}
+
+export async function putBusinessHours(normalizedAddress: string, e: BusinessEntry): Promise<void> {
+  await (await getDb()).runAsync(
+    'INSERT OR REPLACE INTO business_hours (normalized_address, name, opening_hours, fetched_at) VALUES (?, ?, ?, ?)',
+    normalizedAddress, e.name, e.openingHours, e.fetchedAt,
   );
 }
