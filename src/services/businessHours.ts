@@ -1,7 +1,7 @@
 import { haversineKm } from './commitRouteOptimizer';
 import { normalizeAddress } from './forgeOcrParser';
 import { businessClosing, isStale, type BusinessEntry } from './openingHours';
-import { REQUEST_TIMEOUT_MS, withTimeout } from './roadMatrix';
+import { withTimeout } from './roadMatrix';
 
 export interface BusinessHoursCache {
   get(normalizedAddress: string): Promise<BusinessEntry | null>;
@@ -30,6 +30,9 @@ export interface OsmElement {
 
 /** Main Overpass server, then one mirror. */
 const SERVERS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+/** A cold-cache query over ~150 stops can take a while on a queued public server; the server gives up at 40 s first. */
+const OVERPASS_SERVER_TIMEOUT_S = 40;
+const OVERPASS_CLIENT_TIMEOUT_MS = 45_000;
 const NEAR_M = 25;
 const SAME_ADDRESS_M = 300;
 const CATEGORIES = ['shop', 'office', 'amenity', 'craft', 'company', 'industrial'];
@@ -48,7 +51,7 @@ export function overpassQuery(stops: HoursTarget[]): string {
       ...(civic ? [`nwr(around:${SAME_ADDRESS_M},${at})["addr:housenumber"="${civic}"][name];`] : []),
     ];
   });
-  return `[out:json][timeout:60];(${parts.join('')});out tags center;`;
+  return `[out:json][timeout:${OVERPASS_SERVER_TIMEOUT_S}];(${parts.join('')});out tags center;`;
 }
 
 function isBusiness(tags: Record<string, string>): boolean {
@@ -122,7 +125,7 @@ export async function lookupBusinessHours(
   }
   if (!todo.length) return { entries, offline: false };
 
-  const elements = await queryOverpass(overpassQuery(todo), opts.fetcher ?? fetch, opts.timeoutMs ?? REQUEST_TIMEOUT_MS);
+  const elements = await queryOverpass(overpassQuery(todo), opts.fetcher ?? fetch, opts.timeoutMs ?? OVERPASS_CLIENT_TIMEOUT_MS);
   if (!elements) return { entries, offline: true };
   for (const s of todo) {
     const entry: BusinessEntry = { ...matchPlaces(s, elements), fetchedAt: now.toISOString() };

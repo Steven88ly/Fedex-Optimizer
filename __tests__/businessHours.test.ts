@@ -123,3 +123,15 @@ describe('lookupBusinessHours with a hanging connection', () => {
     expect(r.offline).toBe(true);
   });
 });
+
+describe('lookupBusinessHours on a slow cold-cache query', () => {
+  afterEach(() => jest.useRealTimers());
+  it('waits long enough for a 20 s Overpass answer instead of giving up', async () => {
+    jest.useFakeTimers();
+    const stop = { normalizedAddress: '1 rue x', latitude: 45.47, longitude: -73.8 };
+    const slow = () => new Promise<{ ok: boolean; json(): Promise<unknown> }>((r) => setTimeout(() => r({ ok: true, json: async () => ({ elements: [] }) }), 20_000));
+    const pending = lookupBusinessHours([stop], { get: async () => null, put: async () => {} }, { fetcher: slow });
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect((await pending).offline).toBe(false);
+  });
+});
