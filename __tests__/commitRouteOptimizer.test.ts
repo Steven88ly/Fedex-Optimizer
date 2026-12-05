@@ -1,4 +1,4 @@
-import { commitBucket, consolidateStops, haversineKm, LatLng, optimizeRoute } from '../src/services/commitRouteOptimizer';
+import { COMMIT_WEIGHT, commitBucket, consolidateStops, haversineKm, LatLng, optimizeRoute, travelMinutes } from '../src/services/commitRouteOptimizer';
 import { buildSampleDorvalManifest } from '../src/data/sampleDorvalManifest';
 import { createStop, DORVAL_STATION, RouteStop } from '../src/types/models';
 
@@ -190,5 +190,56 @@ describe('re-optimizing mid-shift', () => {
     expect([done.stops.map((s) => s.id), done.lateStopIds, done.etaMinutes]).toEqual([['b', 'a'], [], {}]);
     const lost = optimizeRoute([stop('x', 1200, null, null), stop('y', 630, null, null)]);
     expect([lost.stops.map((s) => s.id), lost.lateStopIds]).toEqual([['y', 'x'], []]);
+  });
+});
+
+describe('search speed and exact pricing', () => {
+  // 150 stops in 12 clusters over a 7×9 km box: 12% 10:30, 23% 17:00, rest EOD. A phone runs this several
+  // times slower than Node, so a good route must come early in the 3 s budget.
+  const day = () => {
+    let seed = 11;
+    const r = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const centers = Array.from({ length: 12 }, () => ({ latitude: 45.44 + r() * 0.063, longitude: -73.83 + r() * 0.115 }));
+    return Array.from({ length: 150 }, (_, i) => {
+      const c = centers[i % 12]!;
+      const u = r();
+      return stop(`p${i}`, u < 0.12 ? 630 : u < 0.35 ? 1020 : 1200, c.latitude + (r() - 0.5) * 0.006, c.longitude + (r() - 0.5) * 0.008);
+    });
+  };
+  const cost = (r: { stops: RouteStop[]; etaMinutes: Record<string, number> }) => {
+    let prev: LatLng = DORVAL_STATION;
+    let c = 0;
+    for (const s of r.stops) {
+      c += travelMinutes(prev, s as LatLng) + COMMIT_WEIGHT * Math.max(0, r.etaMinutes[s.id]! - s.commitTimeMinutes);
+      prev = s as LatLng;
+    }
+    return c;
+  };
+  it('gets within 15% of the converged route cost in a third of the budget', () => {
+    // Before neighbour lists and suffix shortcuts this scored ~1.7× converged at 1 s.
+    const converged = cost(optimizeRoute(day(), { timeBudgetMs: 60_000 }));
+    expect(cost(optimizeRoute(day(), { timeBudgetMs: 1000 }))).toBeLessThanOrEqual(converged * 1.15);
+  }, 90_000);
+  it('rejects a move that helps a commit but pushes a later business past closing', () => {
+    // Order A,U,B,C. Moving U first saves 0.9 of commit cost for +0.5 min of driving, but makes C (after the point
+    // where the route rejoins the old order) arrive 0.5 min later, past its closing with 0.2 min of slack.
+    // Pricing that skipped the rest of the route would accept it.
+    const S = { latitude: 45.5, longitude: -73.7 };
+    const pts = {
+      A: { latitude: 45.5, longitude: -73.69 },
+      U: { latitude: 45.5, longitude: -73.68 },
+      B: { latitude: 45.5, longitude: -73.67 },
+      C: { latitude: 45.5, longitude: -73.66 },
+    };
+    const key = (p: LatLng) => Object.entries({ S, ...pts }).find(([, q]) => q.longitude === p.longitude)![0];
+    const table: Record<string, number> = { SA: 5, SU: 5, AU: 1, UB: 1, UA: 1.5, AB: 1, BC: 1 };
+    const travel = { minutes: (a: LatLng, b: LatLng) => (key(a) === key(b) ? 0 : table[key(a) + key(b)] ?? 10) };
+    const r = optimizeRoute(
+      (['A', 'U', 'B', 'C'] as const).map((id) => stop(id, id === 'U' ? 540 : 1200, pts[id].latitude, pts[id].longitude)),
+      // A long budget: inexact pricing flips between the two orders until it runs out instead of settling.
+      { start: S, travel, closingMinutes: { C: 558.7 }, timeBudgetMs: 60_000 },
+    );
+    expect(ids(r)).toEqual(['A', 'U', 'B', 'C']);
+    expect(r.closedLateStopIds).toEqual([]);
   });
 });
