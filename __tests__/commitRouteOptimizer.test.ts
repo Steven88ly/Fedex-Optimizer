@@ -11,35 +11,71 @@ describe('commitBucket', () => {
   });
 });
 
+const at = (dLatKm: number, extra: Partial<RouteStop> = {}) => ({
+  latitude: DORVAL_STATION.latitude + dLatKm / 111.2,
+  longitude: DORVAL_STATION.longitude,
+  ...extra,
+});
+const ids = (r: { stops: RouteStop[] }) => r.stops.map((s) => s.id);
+
 describe('optimizeRoute', () => {
-  it('never schedules 10:30 / 5 PM stops after 8 PM stops even when geographically closer', () => {
-    const route = optimizeRoute([
-      stop('eod-next-door', 1200, DORVAL_STATION.latitude + 0.001, DORVAL_STATION.longitude),
-      stop('pm-far', 1020, 45.6, -73.5),
-      stop('am-far', 630, 45.65, -73.55),
-      stop('eod-2', 1200, 45.47, -73.75),
+  it('serves a 17:00 stop next door to a 10:30 stop in passing', () => {
+    const r = optimizeRoute([
+      stop('d', 630, at(4.4).latitude, at(4.4).longitude),
+      stop('b', 1020, at(2.3).latitude, at(2.3).longitude),
+      stop('a', 630, at(2.2).latitude, at(2.2).longitude),
     ]);
-    expect(route.stops.map((s) => s.id)).toEqual(['am-far', 'pm-far', 'eod-next-door', 'eod-2']);
-    expect(route.stops.map((s) => s.sequenceNumber)).toEqual([1, 2, 3, 4]);
+    expect(ids(r)).toEqual(['a', 'b', 'd']);
+    expect(r.stops.map((s) => s.sequenceNumber)).toEqual([1, 2, 3]);
   });
 
-  it('keeps bucket order for the full sample manifest', () => {
+  it('reaches a business closing at 12:00 before 12:00 even when it is far', () => {
+    // Ten houses just south of the start (~35 min of service), the business ~24 km north (~46 min).
+    const houses = Array.from({ length: 10 }, (_, i) => stop(`h${i}`, 1200, at(-0.03 * (i + 1)).latitude, at(0).longitude));
+    const biz = stop('biz', 1200, at(24.5).latitude, at(0).longitude);
+    const control = optimizeRoute([...houses, biz], { startMinutes: 660 });
+    expect(ids(control).at(-1)).toBe('biz'); // pure driving would leave it for last, after closing
+    const r = optimizeRoute([...houses, biz], { startMinutes: 660, closingMinutes: { biz: 720 } });
+    expect(r.etaMinutes.biz).toBeLessThan(720);
+    expect(r.closedLateStopIds).toEqual([]);
+    expect(r.stops).toHaveLength(11);
+  });
+
+  it('lets a 10:30 house be late when that saves much more driving', () => {
+    const line = [stop('h', 630, at(4).latitude, at(4).longitude), ...[1, 2, 3].map((k) => stop(`e${k}`, 1200, at(k).latitude, at(k).longitude))];
+    const r = optimizeRoute(line, { startMinutes: 620 });
+    expect(ids(r)).toEqual(['e1', 'e2', 'e3', 'h']);
+    expect(r.lateStopIds).toEqual(['h']);
+  });
+
+  it('prices an asymmetric matrix in the cheap direction', () => {
+    // Geographically C is nearest the start, but the road table makes S→A→B→C the only cheap way round.
+    const S = { latitude: 45.5, longitude: -73.7 };
+    const pts = { A: { latitude: 45.5, longitude: -73.67 }, B: { latitude: 45.5, longitude: -73.68 }, C: { latitude: 45.5, longitude: -73.69 } };
+    const key = (p: LatLng) => Object.entries({ S, ...pts }).find(([, q]) => q.longitude === p.longitude)![0];
+    const cheap: Record<string, number> = { SA: 1, AB: 1, BC: 1, SC: 0.9 };
+    const travel = { minutes: (a: LatLng, b: LatLng) => (key(a) === key(b) ? 0 : cheap[key(a) + key(b)] ?? 10) };
+    const r = optimizeRoute(
+      Object.entries(pts).map(([id, p]) => stop(id, 1200, p.latitude, p.longitude)),
+      { start: S, travel },
+    );
+    expect(ids(r)).toEqual(['A', 'B', 'C']);
+  });
+
+  it('reports a business it cannot save and keeps the route complete', () => {
+    const r = optimizeRoute(
+      [stop('biz', 1200, at(55).latitude, at(0).longitude), stop('house', 1200, at(1).latitude, at(1).longitude)],
+      { closingMinutes: { biz: 545 } },
+    );
+    expect(r.closedLateStopIds).toEqual(['biz']);
+    expect(ids(r).sort()).toEqual(['biz', 'house']);
+  });
+
+  it('gives a full sample manifest non-decreasing ETAs', () => {
     const { stops, etaMinutes } = optimizeRoute(buildSampleDorvalManifest('s'));
     expect(stops).toHaveLength(25);
-    const buckets = stops.map((s) => commitBucket(s.commitTimeMinutes));
-    expect([...buckets].sort()).toEqual(buckets);
     const etas = stops.map((s) => etaMinutes[s.id]!);
     expect([...etas].sort((a, b) => a - b)).toEqual(etas);
-  });
-
-  it('reorders within a bucket to avoid a missed deadline', () => {
-    // ~57 min drive to the 10:30 stop: direct arrival ≈10:29; NN's detour via the close 12:00 stop lands ≈10:34.
-    const route = optimizeRoute(
-      [stop('noon-close', 720, 45.47, -73.75), stop('1030-far', 630, 45.65, -73.45)],
-      { startMinutes: 572 },
-    );
-    expect(route.stops[0]!.id).toBe('1030-far');
-    expect(route.lateStopIds).toEqual([]);
   });
 
   it('reports late stops it cannot save', () => {
@@ -47,9 +83,14 @@ describe('optimizeRoute', () => {
     expect(route.lateStopIds).toEqual(['a']);
   });
 
-  it('keeps un-geocoded stops at the end of their own bucket', () => {
-    const route = optimizeRoute([stop('eod', 1200, 45.47, -73.75), stop('am-missing', 630, null, null), stop('am', 630, 45.46, -73.74)]);
-    expect(route.stops.map((s) => s.id)).toEqual(['am', 'am-missing', 'eod']);
+  it('puts un-geocoded stops at the end of the whole route in commit order', () => {
+    const route = optimizeRoute([
+      stop('eod-missing', 1200, null, null),
+      stop('eod', 1200, 45.47, -73.75),
+      stop('am-missing', 630, null, null),
+      stop('am', 630, 45.46, -73.74),
+    ]);
+    expect(ids(route).slice(2)).toEqual(['am-missing', 'eod-missing']);
     expect(route.etaMinutes['am-missing']).toBeUndefined();
   });
 
@@ -84,11 +125,10 @@ describe('optimizeRoute', () => {
     expect(optTotal).toBeLessThan(nnTotal);
   });
 
-  it('still returns a complete, bucket-ordered route when the 2-opt time budget is exhausted', () => {
-    const { stops } = optimizeRoute(buildSampleDorvalManifest('s'), { timeBudgetMs: -1 });
-    expect(stops).toHaveLength(25);
-    const buckets = stops.map((s) => commitBucket(s.commitTimeMinutes));
-    expect([...buckets].sort()).toEqual(buckets);
+  it('still returns a complete route when the time budget is exhausted', () => {
+    const input = buildSampleDorvalManifest('s');
+    const { stops } = optimizeRoute(input, { timeBudgetMs: -1 });
+    expect(stops.map((s) => s.id).sort()).toEqual(input.map((s) => s.id).sort());
   });
 });
 
@@ -112,7 +152,7 @@ describe('consolidateStops', () => {
 describe('non-finite coordinates', () => {
   it('treats NaN coordinates as un-geocoded instead of poisoning ETAs', () => {
     const r = optimizeRoute([stop('a', 1200, 45.5, -73.7), stop('nan', 630, NaN, NaN)]);
-    expect(r.stops.map((s) => s.id)).toEqual(['nan', 'a']);
+    expect(r.stops.map((s) => s.id)).toEqual(['a', 'nan']);
     expect(r.etaMinutes.nan).toBeUndefined();
     expect(Number.isFinite(r.etaMinutes.a)).toBe(true);
   });

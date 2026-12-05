@@ -8,7 +8,11 @@ export interface LatLng {
 export const AVG_SPEED_KMH = 32;
 export const SERVICE_MINUTES = 3.5;
 export const DEFAULT_START_MINUTES = 9 * 60;
-const LATE_PENALTY_PER_MIN = 100; // lateness dominates distance in the 2-opt objective
+/** Cost per minute past a commit time: 5 min late ≈ 1 min of driving, so commits mostly break near-ties. */
+export const COMMIT_WEIGHT = 0.2;
+/** Cost per minute past a business's closing time: effectively forbidden whenever some order avoids it. */
+export const CLOSE_PENALTY = 1000;
+const DEFAULT_BUDGET_MS = 3000;
 
 export type CommitBucket = 1 | 2 | 3;
 
@@ -32,6 +36,18 @@ export function travelMinutes(a: LatLng, b: LatLng): number {
 
 function coordOf(s: RouteStop): LatLng | null {
   return !Number.isFinite(s.latitude) || !Number.isFinite(s.longitude) ? null : { latitude: s.latitude!, longitude: s.longitude! };
+}
+
+/** Driving minutes between two points; may be asymmetric (one-ways, ramps). */
+export interface TravelTimes {
+  minutes(a: LatLng, b: LatLng): number;
+}
+
+export const straightLine: TravelTimes = { minutes: travelMinutes };
+
+/** Exact coordinate key: the same point always maps to the same matrix row. */
+export function coordKey(c: LatLng): string {
+  return `${c.latitude},${c.longitude}`;
 }
 
 /**
@@ -65,95 +81,107 @@ interface Leg {
   at: LatLng;
 }
 
-function nearestNeighbor(from: LatLng, legs: Leg[]): Leg[] {
-  const left = [...legs];
-  const out: Leg[] = [];
-  let pos = from;
-  while (left.length) {
-    let best = 0;
-    for (let i = 1; i < left.length; i++) {
-      if (haversineKm(pos, left[i]!.at) < haversineKm(pos, left[best]!.at)) best = i;
-    }
-    const [next] = left.splice(best, 1);
-    out.push(next!);
-    pos = next!.at;
-  }
-  return out;
-}
-
 /**
- * Open-path 2-opt (fixed start, free end) minimizing travel + lateness penalty.
- * Uses a travel-time matrix, cached prefix state, in-place candidate walks and early exit once a
- * candidate's partial cost reaches the best.
+ * Whole-route local search over a fixed-start, free-end path. Node 0 is the start, node k is legs[k-1].
+ * Cost = drive minutes + COMMIT_WEIGHT × commit lateness + CLOSE_PENALTY × lateness past closing.
+ * Nearest neighbour, then 2-opt and or-opt passes (first improvement) until none improves or the deadline passes.
+ * The matrix may be asymmetric, so every candidate is re-priced from the first changed position, with an
+ * early exit once its partial cost reaches the current best.
  */
-function twoOpt(from: LatLng, startClock: number, path: Leg[], deadline: number): Leg[] {
-  const n = path.length;
-  if (n < 2) return path;
-  // Node 0 = start position, node k = path[k-1].
-  const pts = [from, ...path.map((l) => l.at)];
-  const due = [0, ...path.map((l) => l.stop.commitTimeMinutes)];
-  const T = pts.map((a) => pts.map((b) => travelMinutes(a, b)));
-  const order = path.map((_, k) => k + 1);
+function search(T: number[][], due: number[], close: number[], startClock: number, deadline: number): number[] {
+  const n = T.length - 1;
+  if (n === 0) return [];
 
-  // pre[k] = state after visiting the first k stops of `order`.
+  // Nearest neighbour by drive time.
+  let order: number[] = [];
+  const left = new Set(Array.from({ length: n }, (_, k) => k + 1));
+  for (let prev = 0; left.size; ) {
+    let best = -1;
+    for (const k of left) if (best < 0 || T[prev]![k]! < T[prev]![best]!) best = k;
+    order.push(best);
+    left.delete(best);
+    prev = best;
+  }
+  if (n < 2) return order;
+
+  // pre*[k] = state after the first k stops of `order`.
   const preClock = new Float64Array(n + 1);
   const preCost = new Float64Array(n + 1);
-  const preTravel = new Float64Array(n + 1);
   const rebuild = () => {
     preClock[0] = startClock;
     let prev = 0;
     for (let k = 0; k < n; k++) {
       const node = order[k]!;
       const arrive = preClock[k]! + T[prev]![node]!;
-      preTravel[k + 1] = preTravel[k]! + T[prev]![node]!;
-      preCost[k + 1] = preCost[k]! + T[prev]![node]! + Math.max(0, arrive - due[node]!) * LATE_PENALTY_PER_MIN;
+      preCost[k + 1] = preCost[k]! + stepCost(T[prev]![node]!, arrive, node);
       preClock[k + 1] = arrive + SERVICE_MINUTES;
       prev = node;
     }
   };
+  const stepCost = (drive: number, arrive: number, node: number) =>
+    drive + COMMIT_WEIGHT * Math.max(0, arrive - due[node]!) + CLOSE_PENALTY * Math.max(0, arrive - close[node]!);
+  /** Cost of the candidate whose k-th node is `at(k)`; it equals `order` before `from`. Stops early at `bound`. */
+  const price = (at: (k: number) => number, from: number, bound: number) => {
+    let clock = preClock[from]!;
+    let c = preCost[from]!;
+    let prev = from === 0 ? 0 : order[from - 1]!;
+    for (let k = from; k < n && c < bound; k++) {
+      const node = at(k);
+      const arrive = clock + T[prev]![node]!;
+      c += stepCost(T[prev]![node]!, arrive, node);
+      clock = arrive + SERVICE_MINUTES;
+      prev = node;
+    }
+    return c;
+  };
   rebuild();
+
+  /** Applies the candidate if it beats the current order. */
+  const tryCandidate = (at: (k: number) => number, from: number) => {
+    const best = preCost[n]! - 1e-9;
+    if (price(at, from, best) >= best) return false;
+    order = Array.from({ length: n }, (_, k) => at(k));
+    rebuild();
+    return true;
+  };
 
   let improved = true;
   while (improved) {
     improved = false;
+    // 2-opt: reverse order[i..j].
     for (let i = 0; i < n - 1; i++) {
-      if (Date.now() > deadline) return order.map((node) => path[node - 1]!);
+      if (Date.now() > deadline) return order;
       for (let j = i + 1; j < n; j++) {
-        const best = preCost[n]!;
-        // T is symmetric, so reversal only changes the two boundary edges; lateness ≥ 0 makes
-        // (new travel) a lower bound on the candidate cost — skip without walking if it can't win.
-        const before = i === 0 ? 0 : order[i - 1]!;
-        const after = j + 1 < n ? order[j + 1]! : -1;
-        const dTravel =
-          T[before]![order[j]!]! - T[before]![order[i]!]! + (after < 0 ? 0 : T[order[i]!]![after]! - T[order[j]!]![after]!);
-        if (preTravel[n]! + dTravel >= best - 1e-9) continue;
-        let clock = preClock[i]!;
-        let c = preCost[i]!;
-        let prev = before;
-        // Walk order[j..i] reversed, then order[j+1..]; bail out as soon as it can't win.
-        for (let k = i; k < n && c < best; k++) {
-          const node = order[k <= j ? j - (k - i) : k]!;
-          const arrive = clock + T[prev]![node]!;
-          c += T[prev]![node]! + Math.max(0, arrive - due[node]!) * LATE_PENALTY_PER_MIN;
-          clock = arrive + SERVICE_MINUTES;
-          prev = node;
-        }
-        if (c < best - 1e-9) {
-          for (let a = i, b = j; a < b; a++, b--) [order[a], order[b]] = [order[b]!, order[a]!];
-          rebuild();
-          improved = true;
+        if (tryCandidate((k) => (k >= i && k <= j ? order[j - (k - i)]! : order[k]!), i)) improved = true;
+      }
+    }
+    // Or-opt: move the run order[i..i+len-1] so it starts at position p.
+    for (let len = 1; len <= 3; len++) {
+      for (let i = 0; i + len <= n; i++) {
+        if (Date.now() > deadline) return order;
+        for (let p = 0; p <= n - len; p++) {
+          if (p === i) continue;
+          const at =
+            p < i
+              ? (k: number) => (k < p || k >= i + len ? order[k]! : k < p + len ? order[i + (k - p)]! : order[k - len]!)
+              : (k: number) => (k < i || k >= p + len ? order[k]! : k >= p ? order[i + (k - p)]! : order[k + len]!);
+          if (tryCandidate(at, Math.min(i, p))) improved = true;
         }
       }
     }
   }
-  return order.map((node) => path[node - 1]!);
+  return order;
 }
 
 export interface OptimizeOptions {
   start?: LatLng;
   startMinutes?: number;
-  /** Wall-clock cap for 2-opt across all buckets; NN order is kept for whatever remains. */
+  /** Wall-clock cap for the search; the best order found so far is kept. */
   timeBudgetMs?: number;
+  /** Road driving times; defaults to straight line at AVG_SPEED_KMH. */
+  travel?: TravelTimes;
+  /** Today's closing time (minutes from midnight) per normalizedAddress; businesses only. */
+  closingMinutes?: Record<string, number>;
 }
 
 export interface OptimizedRoute {
@@ -161,51 +189,62 @@ export interface OptimizedRoute {
   /** Estimated arrival (minutes from midnight) per stop id; absent for un-geocoded stops. */
   etaMinutes: Record<string, number>;
   lateStopIds: string[];
+  /** Businesses reached after their closing time (should be empty). */
+  closedLateStopIds: string[];
 }
 
 /**
- * Bucketed NN + 2-opt. Buckets are strictly ordered (all ≤12:00 before 12:01–17:00 before >17:00),
- * each bucket starting from where the previous ended. Stops without coordinates are kept at the
- * end of their bucket so the driver still sees them in commit order.
- * Re-optimizing mid-shift: delivered stops stay first in their previous order (no ETA, never late)
+ * One whole-day route: no commit groups. Commit times are a soft cost, business closing times a near-hard one,
+ * so areas emerge from driving cost. Stops without coordinates go at the end in commit order.
+ * Re-optimizing mid-shift: delivered stops stay first in delivery order (no ETA, never late)
  * and the rest is planned from the last delivered stop's location.
  */
 export function optimizeRoute(input: RouteStop[], opts: OptimizeOptions = {}): OptimizedRoute {
   // deliveredAt, not sequenceNumber: drivers skip and come back, and edits reset the sequence to 0.
   const done = input.filter((s) => s.isDelivered).sort((a, b) => (a.deliveredAt ?? '').localeCompare(b.deliveredAt ?? ''));
   const lastDone = done.map(coordOf).filter((c): c is LatLng => c !== null).pop();
-  let pos = lastDone ?? opts.start ?? DORVAL_STATION;
-  let clock = opts.startMinutes ?? DEFAULT_START_MINUTES;
-  // Runs on the JS thread; cap it so an overloaded (infeasible) day can't freeze the UI.
-  const deadline = Date.now() + (opts.timeBudgetMs ?? 1500);
-  const ordered: RouteStop[] = [...done];
+  const from = lastDone ?? opts.start ?? DORVAL_STATION;
+  const startClock = opts.startMinutes ?? DEFAULT_START_MINUTES;
+  const travel = opts.travel ?? straightLine;
+  const closing = opts.closingMinutes ?? {};
+  // Runs on the JS thread; cap it so a large or infeasible day can't freeze the UI.
+  const deadline = Date.now() + (opts.timeBudgetMs ?? DEFAULT_BUDGET_MS);
+
+  const legs: Leg[] = [];
+  const unlocated: RouteStop[] = [];
+  for (const s of input) {
+    if (s.isDelivered) continue;
+    const at = coordOf(s);
+    if (at) legs.push({ stop: s, at });
+    else unlocated.push(s);
+  }
+  const pts = [from, ...legs.map((l) => l.at)];
+  const T = pts.map((a) => pts.map((b) => travel.minutes(a, b)));
+  const due = [0, ...legs.map((l) => l.stop.commitTimeMinutes)];
+  const close = [Infinity, ...legs.map((l) => closing[l.stop.normalizedAddress] ?? Infinity)];
+  const order = search(T, due, close, startClock, deadline);
+
   const etaMinutes: Record<string, number> = {};
   const lateStopIds: string[] = [];
-
-  for (const bucket of [1, 2, 3] as const) {
-    const inBucket = input.filter((s) => !s.isDelivered && commitBucket(s.commitTimeMinutes) === bucket);
-    const legs: Leg[] = [];
-    const unlocated: RouteStop[] = [];
-    for (const s of inBucket) {
-      const at = coordOf(s);
-      if (at) legs.push({ stop: s, at });
-      else unlocated.push(s);
-    }
-    const path = twoOpt(pos, clock, nearestNeighbor(pos, legs), deadline);
-    for (const leg of path) {
-      clock += travelMinutes(pos, leg.at);
-      etaMinutes[leg.stop.id] = clock;
-      if (clock > leg.stop.commitTimeMinutes) lateStopIds.push(leg.stop.id);
-      clock += SERVICE_MINUTES;
-      pos = leg.at;
-      ordered.push(leg.stop);
-    }
-    ordered.push(...unlocated);
+  const closedLateStopIds: string[] = [];
+  let clock = startClock;
+  let prev = 0;
+  for (const node of order) {
+    const { stop } = legs[node - 1]!;
+    clock += T[prev]![node]!;
+    etaMinutes[stop.id] = clock;
+    if (clock > stop.commitTimeMinutes) lateStopIds.push(stop.id);
+    if (clock > close[node]!) closedLateStopIds.push(stop.id);
+    clock += SERVICE_MINUTES;
+    prev = node;
   }
+  unlocated.sort((a, b) => a.commitTimeMinutes - b.commitTimeMinutes);
+  const ordered = [...done, ...order.map((node) => legs[node - 1]!.stop), ...unlocated];
 
   return {
     stops: ordered.map((s, i) => ({ ...s, sequenceNumber: i + 1 })),
     etaMinutes,
     lateStopIds,
+    closedLateStopIds,
   };
 }
