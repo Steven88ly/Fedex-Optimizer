@@ -7,11 +7,13 @@ const light = {
   bg: '#F2F2F7', card: '#FFFFFF', fill: 'rgba(118,118,128,0.12)', label: '#000000', secondary: 'rgba(60,60,67,0.6)',
   separator: 'rgba(60,60,67,0.18)', accent: '#4D148C', onAccent: '#FFFFFF', red: '#FF3B30', orange: '#FF9500',
   blue: '#007AFF', green: '#34C759', note: '#FFD60A', onNote: '#000000', inverseAccent: '#B48CF0', failedRow: '#FFE5E3',
+  pickup: '#AF52DE',
 };
 const dark: typeof light = {
   bg: '#000000', card: '#1C1C1E', fill: 'rgba(118,118,128,0.24)', label: '#FFFFFF', secondary: 'rgba(235,235,245,0.6)',
   separator: 'rgba(84,84,88,0.6)', accent: '#B48CF0', onAccent: '#000000', red: '#FF453A', orange: '#FF9F0A',
   blue: '#0A84FF', green: '#30D158', note: '#FFD60A', onNote: '#000000', inverseAccent: '#4D148C', failedRow: '#3A1512',
+  pickup: '#BF5AF2',
 };
 export type Palette = typeof light;
 
@@ -19,8 +21,9 @@ export function useTheme(): Palette {
   return useColorScheme() === 'dark' ? dark : light;
 }
 
-/** Commit tier: red ≤12:00, orange ≤17:00, blue EOD. */
-export function tierColor(stop: Pick<RouteStop, 'commitTimeMinutes'>, c: Palette = light): string {
+/** Pickups purple; deliveries by commit tier: red ≤12:00, orange ≤17:00, blue EOD. */
+export function tierColor(stop: Pick<RouteStop, 'commitTimeMinutes'> & Partial<Pick<RouteStop, 'kind'>>, c: Palette = light): string {
+  if (stop.kind === 'pickup') return c.pickup;
   return [c.red, c.orange, c.blue][commitBucket(stop.commitTimeMinutes) - 1]!;
 }
 

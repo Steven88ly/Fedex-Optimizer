@@ -7,7 +7,7 @@ import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import * as Haptics from 'expo-haptics';
 import Animated, { FadeIn, FadeInDown, FadeOut } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-screens/experimental';
-import { DORVAL_STATION, formatMinutes, RouteStop, StopIntel } from '../../src/types/models';
+import { DORVAL_STATION, formatMinutes, isPickup, RouteStop, StopIntel } from '../../src/types/models';
 import type { LatLng } from '../../src/services/commitRouteOptimizer';
 import { paceMetrics } from '../../src/services/paceMetrics';
 import { PROVIDERS, routeProgress, type DriveRoute, type ProviderId, type TurnDir } from '../../src/services/routeProvider';
@@ -99,6 +99,13 @@ export default function DriveScreen() {
 
   const pace = paceMetrics(stops.map((s) => s.deliveredAt), stops.length, now);
   const etaMs = now + (progress?.minutesLeft ?? route?.minutes ?? 0) * 60_000;
+
+  /** True while the current time is before a pickup's window opens: get there, then wait. */
+  const waitUntil = (stop: RouteStop) => {
+    if (!isPickup(stop) || stop.windowStartMinutes == null) return false;
+    const t = new Date();
+    return t.getHours() * 60 + t.getMinutes() < stop.windowStartMinutes;
+  };
 
   const setDelivered = async (stop: RouteStop, isDelivered: boolean) => {
     const updated = { ...stop, isDelivered, deliveredAt: isDelivered ? new Date().toISOString() : null };
@@ -290,10 +297,20 @@ export default function DriveScreen() {
                 </View>
                 <View style={styles.flex}>
                   <Text style={[type.title2, { color: c.label }]} numberOfLines={2}>{focus.rawAddress}</Text>
-                  <Text style={[type.subhead, { color: c.secondary }]}>
-                    Due {formatMinutes(focus.commitTimeMinutes)}
-                    {route ? ` · ETA ${clock(etaMs)}` : ''} · {focus.packageCount} pkg · {focus.shelfZone.replace(' Shelf', '')}
-                  </Text>
+                  {isPickup(focus) ? (
+                    <Text style={[type.subhead, { color: c.secondary }]}>
+                      {focus.windowStartMinutes == null
+                        ? `Pickup by ${formatMinutes(focus.commitTimeMinutes)}`
+                        : `Pickup ${formatMinutes(focus.windowStartMinutes)}–${formatMinutes(focus.commitTimeMinutes)}`}
+                      {route ? ` · ETA ${clock(etaMs)}` : ''}
+                      {waitUntil(focus) ? <Text style={{ color: c.pickup }}> · Wait until {formatMinutes(focus.windowStartMinutes!)}</Text> : null}
+                    </Text>
+                  ) : (
+                    <Text style={[type.subhead, { color: c.secondary }]}>
+                      Due {formatMinutes(focus.commitTimeMinutes)}
+                      {route ? ` · ETA ${clock(etaMs)}` : ''} · {focus.packageCount} pkg · {focus.shelfZone.replace(' Shelf', '')}
+                    </Text>
+                  )}
                 </View>
               </View>
 
@@ -316,7 +333,7 @@ export default function DriveScreen() {
                 </Pressable>
               </View>
 
-              <SlideToConfirm key={focus.id} label="Slide when delivered" color={c.green} trackColor={c.fill} textColor={c.label} onConfirm={() => deliver(focus)} />
+              <SlideToConfirm key={focus.id} label={isPickup(focus) ? 'Slide when picked up' : 'Slide when delivered'} color={c.green} trackColor={c.fill} textColor={c.label} onConfirm={() => deliver(focus)} />
             </Animated.View>
           ) : (
             <View style={styles.stopBlock}>
@@ -354,7 +371,12 @@ export default function DriveScreen() {
                 <View style={styles.flex}>
                   <Text style={[type.body, { color: c.label }, item.isDelivered && styles.done]} numberOfLines={1}>{item.rawAddress}</Text>
                   <Text style={[type.footnote, { color: c.secondary }]}>
-                    {formatMinutes(item.commitTimeMinutes)} · {item.packageCount} pkg{intel[item.id] ? ' · 📝' : ''}
+                    {isPickup(item)
+                      ? item.windowStartMinutes == null
+                        ? `Pickup by ${formatMinutes(item.commitTimeMinutes)}`
+                        : `Pickup ${formatMinutes(item.windowStartMinutes)}–${formatMinutes(item.commitTimeMinutes)}`
+                      : `${formatMinutes(item.commitTimeMinutes)} · ${item.packageCount} pkg`}
+                    {intel[item.id] ? ' · 📝' : ''}
                   </Text>
                 </View>
                 <Pressable
@@ -362,7 +384,7 @@ export default function DriveScreen() {
                   onPress={() => setDelivered(item, !item.isDelivered).catch((e) => Alert.alert('Could not save', String(e)))}
                   accessibilityRole="checkbox"
                   accessibilityState={{ checked: item.isDelivered }}
-                  accessibilityLabel={`Delivered ${item.rawAddress}`}
+                  accessibilityLabel={`${isPickup(item) ? 'Picked up' : 'Delivered'} ${item.rawAddress}`}
                 >
                   <SymbolView name={item.isDelivered ? 'checkmark.circle.fill' : 'circle'} size={26} tintColor={item.isDelivered ? c.green : c.secondary} />
                 </Pressable>
