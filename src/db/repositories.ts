@@ -1,5 +1,5 @@
 import { getDb } from './database';
-import { coordinateHash, newId, RouteSession, RouteStop, ShelfZone, StopIntel } from '../types/models';
+import { coordinateHash, newId, RouteSession, RouteStop, ShelfZone, StopIntel, StopKind } from '../types/models';
 import type { LatLng } from '../services/commitRouteOptimizer';
 import type { BusinessEntry } from '../services/openingHours';
 
@@ -18,10 +18,13 @@ interface StopRow {
   is_delivered: number;
   delivered_at: string | null;
   geocode_failed: number;
+  kind: string;
+  window_start_minutes: number | null;
 }
 
 const toStop = (r: StopRow): RouteStop => ({
   id: r.id,
+  kind: r.kind === 'pickup' ? 'pickup' : ('delivery' as StopKind),
   sessionId: r.session_id,
   sequenceNumber: r.sequence_number,
   rawAddress: r.raw_address,
@@ -29,6 +32,7 @@ const toStop = (r: StopRow): RouteStop => ({
   latitude: r.latitude,
   longitude: r.longitude,
   commitTimeMinutes: r.commit_time_minutes,
+  windowStartMinutes: r.window_start_minutes,
   packageCount: r.package_count,
   shelfZone: r.shelf_zone as ShelfZone,
   isOversized: !!r.is_oversized,
@@ -70,10 +74,12 @@ export async function listStops(sessionId: string): Promise<RouteStop[]> {
 async function upsert(db: Awaited<ReturnType<typeof getDb>>, s: RouteStop): Promise<void> {
   await db.runAsync(
     `INSERT OR REPLACE INTO route_stop (id, session_id, sequence_number, raw_address, normalized_address, latitude, longitude,
-       commit_time_minutes, package_count, shelf_zone, is_oversized, is_delivered, delivered_at, geocode_failed)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       commit_time_minutes, package_count, shelf_zone, is_oversized, is_delivered, delivered_at, geocode_failed,
+       kind, window_start_minutes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     s.id, s.sessionId, s.sequenceNumber, s.rawAddress, s.normalizedAddress, s.latitude, s.longitude,
     s.commitTimeMinutes, s.packageCount, s.shelfZone, s.isOversized ? 1 : 0, s.isDelivered ? 1 : 0, s.deliveredAt, s.geocodeFailed ? 1 : 0,
+    s.kind, s.windowStartMinutes,
   );
 }
 

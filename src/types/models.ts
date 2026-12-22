@@ -13,15 +13,21 @@ export interface RouteSession {
   isCompleted: boolean;
 }
 
+/** Delivery: drop packages, proximity first. Pickup: collect inside a strict window. */
+export type StopKind = 'delivery' | 'pickup';
+
 export interface RouteStop {
   id: string;
+  kind: StopKind;
   sessionId: string;
   sequenceNumber: number;
   rawAddress: string;
   normalizedAddress: string;
   latitude: number | null;
   longitude: number | null;
-  commitTimeMinutes: number; // Minutes from midnight (10:30 = 630, 17:00 = 1020, 20:00 = 1200)
+  commitTimeMinutes: number; // Minutes from midnight (10:30 = 630, 17:00 = 1020, 20:00 = 1200); a pickup's window close
+  /** A pickup's window open (minutes from midnight); null for deliveries and for a pickup still missing it. */
+  windowStartMinutes: number | null;
   packageCount: number;
   shelfZone: ShelfZone;
   isOversized: boolean;
@@ -57,11 +63,13 @@ export function newId(): string {
 export function createStop(sessionId: string, fields: Pick<RouteStop, 'rawAddress' | 'normalizedAddress'> & Partial<RouteStop>): RouteStop {
   return {
     id: newId(),
+    kind: 'delivery',
     sessionId,
     sequenceNumber: 0,
     latitude: null,
     longitude: null,
     commitTimeMinutes: DEFAULT_COMMIT_MINUTES,
+    windowStartMinutes: null,
     packageCount: 1,
     shelfZone: 'Front-Left Shelf',
     isOversized: false,
@@ -70,4 +78,13 @@ export function createStop(sessionId: string, fields: Pick<RouteStop, 'rawAddres
     geocodeFailed: false,
     ...fields,
   };
+}
+
+export function isPickup(s: Pick<RouteStop, 'kind'>): boolean {
+  return s.kind === 'pickup';
+}
+
+/** A pickup scanned with only its close time: shown red until the driver sets when it opens. */
+export function pickupNeedsWindow(s: Pick<RouteStop, 'kind' | 'windowStartMinutes'>): boolean {
+  return s.kind === 'pickup' && s.windowStartMinutes == null;
 }

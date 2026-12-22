@@ -74,3 +74,27 @@ it('business hours cache round-trips entries, including "no business found"', as
   expect(await repo.getBusinessHours('1234 boul hymus')).toEqual({ name: 'A; B', openingHours: 'Mo-Fr 08:00-17:00\n', fetchedAt: '2026-12-01T00:00:00Z' });
   expect(await repo.getBusinessHours('55 ave avro')).toEqual({ name: null, openingHours: null, fetchedAt: '2026-12-02T00:00:00Z' });
 });
+
+it('stops keep kind and window through save and load', async () => {
+  const repo = load();
+  const s = await repo.getActiveSession();
+  const pickup = createStop(s.id, { rawAddress: '55 Ave Avro', normalizedAddress: '55 ave avro', kind: 'pickup', windowStartMinutes: 780, commitTimeMinutes: 960 });
+  await repo.replaceStops(s.id, [pickup]);
+  expect(await repo.listStops(s.id)).toEqual([pickup]);
+});
+
+it('an existing database gains the pickup columns with deliveries as default', async () => {
+  const repo0 = load();
+  const s = await repo0.getActiveSession(); // runs all migrations
+  // Roll the schema back to v4: rebuild route_stop without the new columns, with one stop in it.
+  mockDb.exec(`DROP TABLE route_stop;
+    CREATE TABLE route_stop (id TEXT PRIMARY KEY NOT NULL, session_id TEXT NOT NULL, sequence_number INTEGER NOT NULL,
+      raw_address TEXT NOT NULL, normalized_address TEXT NOT NULL, latitude REAL, longitude REAL,
+      commit_time_minutes INTEGER NOT NULL, package_count INTEGER NOT NULL DEFAULT 1, shelf_zone TEXT NOT NULL,
+      is_oversized INTEGER NOT NULL DEFAULT 0, is_delivered INTEGER NOT NULL DEFAULT 0, delivered_at TEXT,
+      geocode_failed INTEGER NOT NULL DEFAULT 0);
+    PRAGMA user_version = 4;`);
+  mockDb.prepare("INSERT INTO route_stop (id, session_id, sequence_number, raw_address, normalized_address, commit_time_minutes, shelf_zone) VALUES ('a', ?, 1, '1 Rue X', '1 rue x', 630, 'Front-Left Shelf')").run(s.id);
+  const [stop] = await load().listStops(s.id);
+  expect(stop).toMatchObject({ id: 'a', kind: 'delivery', windowStartMinutes: null, commitTimeMinutes: 630 });
+});

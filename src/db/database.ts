@@ -23,6 +23,13 @@ async function rekeyAddresses(db: SQLite.SQLiteDatabase): Promise<void> {
   }
 }
 
+/** Adds the pickup columns; skips any already there, so the step is safe to run twice like the others. */
+async function addPickupColumns(db: SQLite.SQLiteDatabase): Promise<void> {
+  const have = new Set((await db.getAllAsync<{ name: string }>('PRAGMA table_info(route_stop)')).map((c) => c.name));
+  if (!have.has('kind')) await db.execAsync("ALTER TABLE route_stop ADD COLUMN kind TEXT NOT NULL DEFAULT 'delivery'");
+  if (!have.has('window_start_minutes')) await db.execAsync('ALTER TABLE route_stop ADD COLUMN window_start_minutes INTEGER');
+}
+
 const MIGRATIONS: (string | ((db: SQLite.SQLiteDatabase) => Promise<void>))[] = [
   `CREATE TABLE IF NOT EXISTS route_session (
      id TEXT PRIMARY KEY NOT NULL,
@@ -73,6 +80,8 @@ const MIGRATIONS: (string | ((db: SQLite.SQLiteDatabase) => Promise<void>))[] = 
      opening_hours TEXT,
      fetched_at TEXT NOT NULL
    );`,
+  // v5: pickups. A pickup's window close lives in commit_time_minutes; NULL open = window still to be set.
+  addPickupColumns,
 ];
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
