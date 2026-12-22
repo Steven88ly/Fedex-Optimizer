@@ -1,4 +1,4 @@
-import { COMMIT_WEIGHT, commitBucket, consolidateStops, haversineKm, LatLng, optimizeRoute, travelMinutes } from '../src/services/commitRouteOptimizer';
+import { CLOSE_PENALTY, COMMIT_WEIGHT, commitBucket, consolidateStops, DEFAULT_START_MINUTES, haversineKm, LatLng, optimizeRoute, SERVICE_MINUTES, travelMinutes } from '../src/services/commitRouteOptimizer';
 import { buildSampleDorvalManifest } from '../src/data/sampleDorvalManifest';
 import { createStop, DORVAL_STATION, RouteStop } from '../src/types/models';
 
@@ -242,4 +242,221 @@ describe('search speed and exact pricing', () => {
     expect(ids(r)).toEqual(['A', 'U', 'B', 'C']);
     expect(r.closedLateStopIds).toEqual([]);
   });
+});
+
+describe('pickups', () => {
+  const pu = (id: string, open: number | null, close: number, lat: number | null, lng: number | null, extra: Partial<RouteStop> = {}) =>
+    stop(id, close, lat, lng, { kind: 'pickup', windowStartMinutes: open, ...extra });
+  /** When service actually starts at a stop: arrival plus any planned wait. */
+  const serviceAt = (r: { etaMinutes: Record<string, number>; waitMinutes: Record<string, number> }, id: string) => r.etaMinutes[id]! + (r.waitMinutes[id] ?? 0);
+
+  it('waits for a window to open when nothing can fill the gap', () => {
+    const r = optimizeRoute([pu('p', 600, 960, at(0.5).latitude, at(0.5).longitude)]);
+    expect(serviceAt(r, 'p')).toBeCloseTo(600);
+    expect(r.waitMinutes.p).toBeCloseTo(600 - r.etaMinutes.p!);
+    expect(r.missedWindowStopIds).toEqual([]);
+  });
+
+  it('does nearby deliveries instead of waiting for a pickup to open', () => {
+    const near = Array.from({ length: 8 }, (_, i) => stop(`d${i}`, 1200, at(-0.15 * (i + 1)).latitude, DORVAL_STATION.longitude + 0.002 * (i % 2)));
+    const r = optimizeRoute([pu('p', 570, 960, at(1).latitude, at(1).longitude), ...near]);
+    expect(ids(r)[0]).not.toBe('p');
+    expect(serviceAt(r, 'p')).toBeGreaterThanOrEqual(570 - 1e-6);
+    expect(Object.values(r.waitMinutes).reduce((a, b) => a + b, 0)).toBeLessThan(5);
+  });
+
+  it('serves a far pickup before its window closes', () => {
+    const houses = Array.from({ length: 10 }, (_, i) => stop(`h${i}`, 1200, at(-0.03 * (i + 1)).latitude, at(0).longitude));
+    const r = optimizeRoute([...houses, pu('p', 660, 720, at(24.5).latitude, at(0).longitude)], { startMinutes: 660 });
+    expect(r.etaMinutes.p).toBeLessThan(720);
+    expect(r.missedWindowStopIds).toEqual([]);
+    expect(r.stops).toHaveLength(11);
+  });
+
+  it('reports a pickup it cannot make and keeps the route', () => {
+    const r = optimizeRoute([pu('p', 540, 545, at(55).latitude, at(0).longitude), stop('d', 1200, at(1).latitude, at(1).longitude)]);
+    expect(r.missedWindowStopIds).toEqual(['p']);
+    expect(r.closedLateStopIds).toEqual([]);
+    expect(r.lateStopIds).toEqual([]);
+    expect(ids(r).sort()).toEqual(['d', 'p']);
+  });
+
+  it('reports a closed window when re-optimizing mid-shift', () => {
+    const r = optimizeRoute([pu('p', 780, 960, at(1).latitude, at(1).longitude)], { startMinutes: 1000 });
+    expect(r.missedWindowStopIds).toEqual(['p']);
+  });
+
+  it('keeps two pickups at one address with different windows', () => {
+    const here = at(2);
+    const input = [
+      pu('early', 600, 660, here.latitude, here.longitude, { normalizedAddress: 'x' }),
+      pu('late', 900, 960, here.latitude, here.longitude, { normalizedAddress: 'x' }),
+      stop('d1', 1200, at(1).latitude, at(1).longitude),
+      stop('d2', 1200, at(3).latitude, at(3).longitude),
+    ];
+    const merged = consolidateStops(input);
+    expect(merged.map((s) => s.id).sort()).toEqual(['d1', 'd2', 'early', 'late']);
+    const r = optimizeRoute(merged);
+    for (const [id, open, close] of [['early', 600, 660], ['late', 900, 960]] as const) {
+      expect(serviceAt(r, id)).toBeGreaterThanOrEqual(open - 1e-6);
+      expect(r.etaMinutes[id]).toBeLessThanOrEqual(close);
+    }
+  });
+
+  it('never merges a pickup into a delivery at the same address', () => {
+    const merged = consolidateStops([
+      stop('d', 1200, 45.5, -73.7, { normalizedAddress: 'x' }),
+      pu('p', 780, 960, 45.5, -73.7, { normalizedAddress: 'x' }),
+      stop('d2', 630, 45.5, -73.7, { normalizedAddress: 'x' }),
+    ]);
+    expect(merged.map((s) => [s.id, s.kind, s.packageCount])).toEqual([['d', 'delivery', 2], ['p', 'pickup', 1]]);
+  });
+
+  it('lets delivery commit times only break ties', () => {
+    // Equal driving either way round; the 10:30 stop first keeps it on time.
+    const r = optimizeRoute([stop('eod', 1200, at(-1).latitude, at(-1).longitude), stop('am', 630, at(1).latitude, at(1).longitude)], { startMinutes: 625 });
+    expect(ids(r)).toEqual(['am', 'eod']);
+  });
+
+  it('prices exactly around a later pickup that absorbs the shift', () => {
+    // The start is A,U,B,C,P with U 1.5 min late. Moving U first costs +0.5 min of driving and saves 0.3 of commit
+    // cost, but every later stop shifts 0.5 min later and P, which waits for its window anyway, waits 0.5 less:
+    // −0.3 overall. A shortcut that assumed the rest of the route merely shifts would reject the move.
+    const S = { latitude: 45.5, longitude: -73.7 };
+    const pts = {
+      A: { latitude: 45.5, longitude: -73.69 },
+      U: { latitude: 45.5, longitude: -73.68 },
+      B: { latitude: 45.5, longitude: -73.67 },
+      C: { latitude: 45.5, longitude: -73.66 },
+      P: { latitude: 45.5, longitude: -73.65 },
+    };
+    const key = (p: LatLng) => Object.entries({ S, ...pts }).find(([, q]) => q.longitude === p.longitude)![0];
+    const table: Record<string, number> = { SA: 5, SU: 5, AU: 1, UA: 1.5, AB: 1, UB: 1, BC: 1, CP: 1 };
+    const travel = { minutes: (a: LatLng, b: LatLng) => (key(a) === key(b) ? 0 : table[key(a) + key(b)] ?? 10) };
+    const r = optimizeRoute(
+      [
+        stop('A', 1200, pts.A.latitude, pts.A.longitude),
+        stop('U', 548, pts.U.latitude, pts.U.longitude),
+        stop('B', 1200, pts.B.latitude, pts.B.longitude),
+        stop('C', 1200, pts.C.latitude, pts.C.longitude),
+        pu('P', 600, 960, pts.P.latitude, pts.P.longitude),
+      ],
+      { start: S, travel },
+    );
+    // Any order reaching P before 10:00 costs the same driving + waiting, so only U's place is pinned.
+    expect(ids(r)[0]).toBe('U');
+    expect(ids(r)[4]).toBe('P');
+    expect(r.lateStopIds).toEqual([]);
+  });
+
+  it('gets within 15% of the converged cost in a third of the budget with pickups', () => {
+    let seed = 11;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const centers = Array.from({ length: 12 }, () => ({ latitude: 45.44 + rnd() * 0.063, longitude: -73.83 + rnd() * 0.115 }));
+    const day = () => {
+      seed = 1234;
+      return Array.from({ length: 150 }, (_, i) => {
+        const c = centers[i % 12]!;
+        const lat = c.latitude + (rnd() - 0.5) * 0.006;
+        const lng = c.longitude + (rnd() - 0.5) * 0.008;
+        if (i % 10 === 0) {
+          const open = 600 + ((i / 10) % 5) * 60;
+          return pu(`p${i}`, open, open + 150, lat, lng);
+        }
+        return stop(`d${i}`, rnd() < 0.12 ? 630 : 1200, lat, lng);
+      });
+    };
+    const cost = (r: { stops: RouteStop[] }) => {
+      let prev: LatLng = DORVAL_STATION;
+      let clock = 540;
+      let c = 0;
+      for (const s of r.stops) {
+        const drive = travelMinutes(prev, s as LatLng);
+        const arrive = clock + drive;
+        const open = s.kind === 'pickup' ? (s.windowStartMinutes ?? -Infinity) : -Infinity;
+        c += drive + Math.max(0, open - arrive);
+        c += s.kind === 'pickup' ? 1000 * Math.max(0, arrive - s.commitTimeMinutes) : COMMIT_WEIGHT * Math.max(0, arrive - s.commitTimeMinutes);
+        clock = Math.max(arrive, open) + 3.5;
+        prev = s as LatLng;
+      }
+      return c;
+    };
+    const converged = cost(optimizeRoute(day(), { timeBudgetMs: 60_000 }));
+    expect(cost(optimizeRoute(day(), { timeBudgetMs: 1000 }))).toBeLessThanOrEqual(converged * 1.15);
+  }, 90_000);
+});
+
+describe('exact pricing with pickups and late stops', () => {
+  // Independent cost of a whole order: drive + wait + 0.2 × commit lateness + 1000 × lateness past a pickup's close.
+  const fullCost = (order: RouteStop[]) => {
+    let prev: LatLng = DORVAL_STATION;
+    let clock = DEFAULT_START_MINUTES;
+    let c = 0;
+    for (const s of order) {
+      const drive = travelMinutes(prev, s as LatLng);
+      const arrive = clock + drive;
+      const open = s.kind === 'pickup' ? (s.windowStartMinutes ?? -Infinity) : -Infinity;
+      c += drive + Math.max(0, open - arrive);
+      c += (s.kind === 'pickup' ? CLOSE_PENALTY : COMMIT_WEIGHT) * Math.max(0, arrive - s.commitTimeMinutes);
+      clock = Math.max(arrive, open) + SERVICE_MINUTES;
+      prev = s as LatLng;
+    }
+    return c;
+  };
+  /** Every or-opt (runs of 1–3) and 2-opt neighbour of `order`. */
+  function* neighbours(order: RouteStop[]) {
+    const n = order.length;
+    for (let len = 1; len <= 3; len++)
+      for (let i = 0; i + len <= n; i++) {
+        const run = order.slice(i, i + len);
+        const rest = [...order.slice(0, i), ...order.slice(i + len)];
+        for (let p = 0; p <= rest.length; p++) if (p !== i) yield [...rest.slice(0, p), ...run, ...rest.slice(p)];
+      }
+    for (let i = 0; i < n - 1; i++)
+      for (let j = i + 1; j < n; j++) yield [...order.slice(0, i), ...order.slice(i, j + 1).reverse(), ...order.slice(j + 1)];
+  }
+
+  it.each([3, 7, 19, 42, 77, 101])('a converged route has no improving move (seed %i)', (seed0) => {
+    let seed = seed0;
+    const r = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    // 24 stops over ~6 km (about 2.5 h of work from 9:00). Half the deliveries are due before the shift starts, so
+    // they are late wherever they go and every shift of the route moves their cost; 5 pickups open between 10:20 and
+    // 11:40 for 30–60 min, so the route waits at some. Both pricing shortcuts (a stretch that only shifts, and how much
+    // a delay can save in waiting) fire on nearly every candidate here.
+    const stops = Array.from({ length: 24 }, (_, i) => {
+      const lat = DORVAL_STATION.latitude + (r() - 0.5) * 0.06;
+      const lng = DORVAL_STATION.longitude + (r() - 0.5) * 0.08;
+      if (i % 5 === 0) {
+        const open = 620 + Math.floor(r() * 80);
+        return stop(`p${i}`, open + 30 + Math.floor(r() * 30), lat, lng, { kind: 'pickup', windowStartMinutes: open });
+      }
+      return stop(`d${i}`, r() < 0.5 ? 500 : 1200, lat, lng);
+    });
+    expectLocalOptimum(stops);
+  });
+
+  it.each([5, 11, 23, 58, 90, 123])('a converged route that must wait has no improving move (seed %i)', (seed0) => {
+    let seed = seed0;
+    const r = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    // 12 deliveries (an hour of work) and pickups opening 10:00, 11:20 and 12:40 for 20 min: the route has to wait
+    // between them, so a delay before a pickup is absorbed there and the rest of the route doesn't move.
+    const stops = [
+      ...Array.from({ length: 12 }, (_, i) =>
+        stop(`d${i}`, r() < 0.5 ? 500 : 1200, DORVAL_STATION.latitude + (r() - 0.5) * 0.04, DORVAL_STATION.longitude + (r() - 0.5) * 0.05),
+      ),
+      ...[600, 680, 760].map((open, i) =>
+        stop(`p${i}`, open + 20, DORVAL_STATION.latitude + (r() - 0.5) * 0.04, DORVAL_STATION.longitude + (r() - 0.5) * 0.05, {
+          kind: 'pickup',
+          windowStartMinutes: open,
+        }),
+      ),
+    ];
+    expectLocalOptimum(stops);
+  });
+
+  function expectLocalOptimum(stops: RouteStop[]) {
+    const route = optimizeRoute(stops, { timeBudgetMs: 20_000 }).stops;
+    const base = fullCost(route);
+    for (const cand of neighbours(route)) expect(fullCost(cand)).toBeGreaterThanOrEqual(base - 1e-6);
+  }
 });
