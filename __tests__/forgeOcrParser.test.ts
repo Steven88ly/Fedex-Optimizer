@@ -6,6 +6,8 @@ import {
   OcrBlock,
   parseCommitTime,
   parseManifestText,
+  parseOcrBlocks,
+  pickupWindow,
   parsePackageCount,
   parseRow,
   similarity,
@@ -428,4 +430,51 @@ describe('city-cut frames: article cities, merge upgrade, short noise', () => {
     expect(stops.map((s) => s.rawAddress)).toEqual(['200 Lakeshore Rd, Pointe-Claire', '200 Lakeshore Rd, Beaconsfield']);
   });
   it.each(['Shelf 3 A', 'Bay 2 C'])('rejects %s', (row) => expect(parseRow(row)).toBeNull());
+});
+
+describe('cards', () => {
+  it('a time line above the address belongs to it', () => {
+    const [s, ...rest] = parseManifestText('10:30\n1234 Boul Hymus, Pointe-Claire');
+    expect(rest).toEqual([]);
+    expect(s).toMatchObject({ civicNumber: '1234', commitTimeMinutes: 630, times: [630] });
+  });
+  it.each(['13:00-16:00', '13:00 – 16:00', '1:00 PM - 4:00 PM', '13h-16h', '13h00 à 16h00'])('reads a pickup window written %s', (w) => {
+    const [s] = parseManifestText(`${w}\n55 Ave Avro, Pointe-Claire`);
+    expect(s).toMatchObject({ civicNumber: '55', times: [780, 960] });
+    expect(s!.rawAddress).not.toMatch(/\d{1,2}[:h]|[–-]\s*$|à/);
+  });
+  it('carries the time over a company-name line', () => {
+    const stops = parseManifestText('13:00 - 16:00\nACME INC\n1234 Boul Hymus');
+    expect(stops).toHaveLength(1);
+    expect(stops[0]).toMatchObject({ civicNumber: '1234', times: [780, 960] });
+  });
+  it('an address line with its own time keeps it', () => {
+    expect(parseManifestText('13:00\n1234 Boul Hymus 10:30')[0]!.times).toEqual([630]);
+  });
+  it('a time line only goes to the next card', () => {
+    const stops = parseManifestText('10:30\n1234 Boul Hymus\n55 Ave Avro');
+    expect(stops.map((s) => s.times)).toEqual([[630], []]);
+  });
+  it('a same-line row still reads as before', () => {
+    expect(parseRow('1234 Boul. St-Jean 10:30')).toMatchObject({ commitTimeMinutes: 630, times: [630] });
+    expect(parseRow('1234 Boul. St-Jean')!.times).toEqual([]);
+  });
+  it('groups camera rows into cards the same way', () => {
+    const b = (text: string, y: number) => ({ text, x: 0.05, y, width: 0.3, height: 0.02 });
+    const [s] = parseOcrBlocks([b('13:00 - 16:00', 0.1), b('1234 Boul Hymus', 0.2)]);
+    expect(s!.times).toEqual([780, 960]);
+  });
+});
+
+describe('pickupWindow', () => {
+  it('reads first and last time as open and close', () => {
+    expect(pickupWindow({ times: [780, 960] })).toEqual({ windowStartMinutes: 780, commitTimeMinutes: 960 });
+    expect(pickupWindow({ times: [600, 720, 960] })).toEqual({ windowStartMinutes: 600, commitTimeMinutes: 960 });
+  });
+  it('one time is the close, with the open still to set', () => {
+    expect(pickupWindow({ times: [960] })).toEqual({ windowStartMinutes: null, commitTimeMinutes: 960 });
+  });
+  it('no time: close at 20:00, open to set', () => {
+    expect(pickupWindow({ times: [] })).toEqual({ windowStartMinutes: null, commitTimeMinutes: 1200 });
+  });
 });

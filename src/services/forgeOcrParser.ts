@@ -15,6 +15,8 @@ export interface ParsedStop {
   civicNumber: string;
   unit: string | null;
   commitTimeMinutes: number;
+  /** Distinct times found on the card, ascending; [] when none. Two or more on a pickup = its window. */
+  times: number[];
   packageCount: number;
 }
 
@@ -305,13 +307,22 @@ function extractAddress(text: string): AddressParts | null {
 }
 
 /** Parses one reconstructed manifest row. Returns null for headers/noise without an address. */
+/** Between two times of a window: "13:00 - 16:00", "13h00 à 16h00", "1 PM to 4 PM". */
+const RANGE_GAP_RE = /^\s*(?:-|–|—|à|a|au|to)\s*$/i;
+
 export function parseRow(row: string): ParsedStop | null {
   const commitTimeMinutes = parseCommitTime(row);
+  const found = findTimes(row);
+  const times = [...new Set(found.map((t) => t.minutes))].sort((a, b) => a - b);
   // Strip times, EOD and tracking numbers before counting packages ("10:30 x 3" must not read as 30),
-  // then strip the count too before address extraction.
+  // then strip the count too before address extraction. A window's separator goes with its times.
+  const spans = found.map((t) => ({ start: t.start, end: t.end }));
+  for (let i = 0; i + 1 < found.length; i++) {
+    if (RANGE_GAP_RE.test(row.slice(found[i]!.end, found[i + 1]!.start))) spans[i]!.end = found[i + 1]!.start;
+  }
   let cleaned = row;
   // A connector right before the time ("Kirkland à 10h30", "@ 17:00") goes with it; never a bare "a" (could be unit A).
-  for (const t of findTimes(row).reverse()) cleaned = cleaned.slice(0, t.start).replace(/(?:^|\s)(?:à|@|avant|before|by)\s*$/i, '') + ' ' + cleaned.slice(t.end);
+  for (const t of spans.reverse()) cleaned = cleaned.slice(0, t.start).replace(/(?:^|\s)(?:à|@|avant|before|by)\s*$/i, '') + ' ' + cleaned.slice(t.end);
   cleaned = cleaned.replace(new RegExp(EOD_RE.source, 'gi'), ' ').replace(/\b\d{8,}\b/g, ' ');
   const packageCount = parsePackageCount(cleaned);
   cleaned = cleaned
@@ -325,17 +336,52 @@ export function parseRow(row: string): ParsedStop | null {
     ...addr,
     normalizedAddress: normalizeAddress(addr.rawAddress),
     commitTimeMinutes,
+    times,
     packageCount,
   };
 }
 
+/** A row with a time (or EOD) but no address: the top-left time of a Forge card, on its own line. */
+function isTimeLine(row: string): boolean {
+  return (findTimes(row).length > 0 || EOD_RE.test(row)) && parseRow(row) === null;
+}
+
+/**
+ * Forge cards put the time top left, on its own line above the address (sometimes with a company name between).
+ * A time-only row is carried forward over rows that are not an address and appended to the first address row
+ * without a time of its own; a newer time line replaces it, and an address row with its own time drops it.
+ */
+export function attachTimeLines(rows: string[]): string[] {
+  const out: string[] = [];
+  let pending: string | null = null;
+  for (const row of rows) {
+    if (isTimeLine(row)) {
+      pending = row;
+      continue;
+    }
+    const p = parseRow(row);
+    if (p && pending !== null) {
+      out.push(p.times.length || EOD_RE.test(row) ? row : `${row} ${pending}`);
+      pending = null;
+    } else out.push(row);
+  }
+  return out;
+}
+
+/** A pickup's window from its card: first and last time; one time is the close (open still to set); none → 20:00. */
+export function pickupWindow(p: Pick<ParsedStop, 'times'>): { windowStartMinutes: number | null; commitTimeMinutes: number } {
+  const { times } = p;
+  if (times.length >= 2) return { windowStartMinutes: times[0]!, commitTimeMinutes: times[times.length - 1]! };
+  return { windowStartMinutes: null, commitTimeMinutes: times[0] ?? DEFAULT_COMMIT_MINUTES };
+}
+
 /** Text-paste path (e.g. iOS Live Text copy of the Forge screen): one row per line. */
 export function parseManifestText(text: string): ParsedStop[] {
-  return dedupeStops(text.split(/\r?\n/).map(parseRow).filter((s): s is ParsedStop => s !== null));
+  return dedupeStops(attachTimeLines(text.split(/\r?\n/)).map(parseRow).filter((s): s is ParsedStop => s !== null));
 }
 
 export function parseOcrBlocks(blocks: OcrBlock[]): ParsedStop[] {
-  return dedupeStops(groupBlocksIntoRows(blocks).map(parseRow).filter((s): s is ParsedStop => s !== null));
+  return dedupeStops(attachTimeLines(groupBlocksIntoRows(blocks)).map(parseRow).filter((s): s is ParsedStop => s !== null));
 }
 
 // ---------------------------------------------------------------- dedup
