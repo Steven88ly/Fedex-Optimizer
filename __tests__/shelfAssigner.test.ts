@@ -25,6 +25,16 @@ describe('assignShelves', () => {
     const { stops } = optimizeRoute(buildSampleDorvalManifest('s'));
     expect(new Set(assignShelves(stops).map((s) => s.shelfZone))).toEqual(new Set(ALL_ZONES));
   });
+  it('pickups take no shelf band', () => {
+    // 13 stops in route order, pickups at 2, 7 and 11: the 10 deliveries split 2 per shelf, pickups untouched.
+    const stops = seq(13).map((s) =>
+      [2, 7, 11].includes(s.sequenceNumber) ? { ...s, kind: 'pickup' as const, windowStartMinutes: 780, shelfZone: 'Rear-Floor' as const } : s,
+    );
+    const out = assignShelves(stops);
+    expect(out.filter((s) => s.kind === 'pickup').map((s) => s.shelfZone)).toEqual(['Rear-Floor', 'Rear-Floor', 'Rear-Floor']);
+    const zones = out.filter((s) => s.kind === 'delivery').map((s) => s.shelfZone);
+    expect(zones).toEqual(ALL_ZONES.slice(0, 5).flatMap((z) => [z, z]));
+  });
   it('handles empty, fewer-than-5 and all-oversized lists', () => {
     expect(assignShelves([])).toEqual([]);
     expect(assignShelves(seq(3)).map((s) => s.shelfZone)).toEqual(['Front-Left Shelf', 'Front-Right Shelf', 'Mid-Right Shelf']);

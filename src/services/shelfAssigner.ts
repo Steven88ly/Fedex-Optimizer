@@ -11,17 +11,19 @@ export const SEQUENTIAL_ZONES: readonly ShelfZone[] = [
 export const ALL_ZONES: readonly ShelfZone[] = [...SEQUENTIAL_ZONES, 'Rear-Floor'];
 
 /**
- * Assigns zones by route order: non-oversized stops are split into 5 even ~20% bands;
- * oversized stops always go to Rear-Floor and don't consume a shelf band.
+ * Assigns zones by route order: non-oversized deliveries are split into 5 even ~20% bands;
+ * oversized deliveries always go to Rear-Floor and don't consume a shelf band. Pickups load nothing,
+ * so they take no band and keep the zone they have.
  */
 export function assignShelves(stops: RouteStop[]): RouteStop[] {
   const sorted = [...stops].sort((a, b) => a.sequenceNumber - b.sequenceNumber);
-  const n = sorted.filter((s) => !s.isOversized).length;
+  const n = sorted.filter((s) => !s.isOversized && s.kind !== 'pickup').length;
   let i = 0;
-  return sorted.map((s) => ({
-    ...s,
-    shelfZone: s.isOversized ? 'Rear-Floor' : SEQUENTIAL_ZONES[Math.floor((i++ * SEQUENTIAL_ZONES.length) / n)]!,
-  }));
+  return sorted.map((s) =>
+    s.kind === 'pickup'
+      ? s
+      : { ...s, shelfZone: s.isOversized ? 'Rear-Floor' : SEQUENTIAL_ZONES[Math.floor((i++ * SEQUENTIAL_ZONES.length) / n)]! },
+  );
 }
 
 /**

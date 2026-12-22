@@ -3,7 +3,7 @@ import { ActivityIndicator, Alert, Pressable, SectionList, StyleSheet, Switch, T
 import { useFocusEffect } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import * as Haptics from 'expo-haptics';
-import { DORVAL_STATION, formatMinutes, RouteSession, RouteStop } from '../../src/types/models';
+import { DORVAL_STATION, formatMinutes, isPickup, pickupNeedsWindow, RouteSession, RouteStop } from '../../src/types/models';
 import { consolidateStops, optimizeRoute } from '../../src/services/commitRouteOptimizer';
 import { ALL_ZONES, assignShelves, filterChecklist, relayout } from '../../src/services/shelfAssigner';
 import { geocodeBatch } from '../../src/services/montrealGeocoder';
@@ -60,7 +60,8 @@ export default function LoadScreen() {
       setBusy('Getting road times…');
       const road = await fetchTravelTimes([DORVAL_STATION, ...placed]);
       setBusy('Checking business hours…');
-      const hours = await lookupBusinessHours(placed.filter((s) => !s.isDelivered), hoursCache);
+      // Pickups carry their own window from the card: no hours lookup for them.
+      const hours = await lookupBusinessHours(placed.filter((s) => !s.isDelivered && !isPickup(s)), hoursCache);
       const today = closingsForDay(hours.entries, new Date().getDay());
       setBusy('Optimizing…');
       await new Promise((r) => setTimeout(r, 0)); // let the busy text render before the synchronous search
@@ -76,7 +77,12 @@ export default function LoadScreen() {
       setStops(final);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       const failed = final.filter((s) => s.geocodeFailed).length;
+      const noWindow = final.filter((s) => !s.isDelivered && pickupNeedsWindow(s)).length;
+      const waited = Math.round(Object.values(route.waitMinutes).reduce((a, b) => a + b, 0));
       const notes = [
+        route.missedWindowStopIds.length > 0 && `${route.missedWindowStopIds.length} pickups can't be made in their window.`,
+        noWindow > 0 && `${noWindow} pickups need a window.`,
+        waited > 5 && `Plan waits ${waited} min in total.`,
         stops.length !== merged.length && `${stops.length - merged.length} duplicate addresses merged.`,
         road.offline && 'No connection: used straight-line distances.',
         hours.offline && 'Business hours not checked (no connection).',
@@ -107,9 +113,15 @@ export default function LoadScreen() {
   const sections = useMemo(() => {
     const visible = filterChecklist(stops, query);
     if (!optimized) return visible.length ? [{ title: 'Not routed yet', data: visible }] : [];
-    return ALL_ZONES.map((zone) => ({ title: zone, data: visible.filter((s) => s.shelfZone === zone) })).filter((s) => s.data.length);
+    // Pickups load nothing: their own section after the van zones, in route order.
+    const deliveries = visible.filter((s) => !isPickup(s));
+    return [
+      ...ALL_ZONES.map((zone) => ({ title: zone, data: deliveries.filter((s) => s.shelfZone === zone) })),
+      { title: 'Pickups', data: visible.filter(isPickup) },
+    ].filter((s) => s.data.length);
   }, [stops, query, optimized]);
-  const pkgs = stops.reduce((n, s) => n + s.packageCount, 0);
+  const pkgs = stops.reduce((n, s) => n + (isPickup(s) ? 0 : s.packageCount), 0);
+  const pickups = stops.filter(isPickup).length;
   const failed = stops.filter((s) => s.geocodeFailed).length;
 
   return (
@@ -126,7 +138,8 @@ export default function LoadScreen() {
           <View style={styles.header}>
             <Text style={[type.largeTitle, { color: c.label }]}>Load</Text>
             <Text style={[type.subhead, { color: c.secondary }]}>
-              {stops.length} stops · {pkgs} pkg · {stops.filter((s) => s.isOversized).length} oversized
+              {stops.length - pickups} stops · {pkgs} pkg · {stops.filter((s) => s.isOversized && !isPickup(s)).length} oversized
+              {pickups ? ` · ${pickups} pickups` : ''}
               {failed ? ` · ${failed} not located` : ''}
             </Text>
             <Pressable
@@ -166,7 +179,9 @@ export default function LoadScreen() {
         renderSectionHeader={({ section }) => (
           <View style={styles.sectionHead}>
             <Text style={[type.footnote, styles.flex, { color: c.secondary }]}>{section.title.toUpperCase()}</Text>
-            <Text style={[type.footnote, { color: c.secondary }]}>{section.data.reduce((n, s) => n + s.packageCount, 0)} pkg</Text>
+            <Text style={[type.footnote, { color: c.secondary }]}>
+              {section.title === 'Pickups' ? section.data.length : section.data.reduce((n, s) => n + s.packageCount, 0) + ' pkg'}
+            </Text>
           </View>
         )}
         renderItem={({ item, index, section }) => (
@@ -184,11 +199,18 @@ export default function LoadScreen() {
             <Text style={[type.headline, styles.seq, { color: tierColor(item, c) }]}>{optimized ? item.sequenceNumber : '•'}</Text>
             <View style={styles.flex}>
               <Text style={[type.body, { color: c.label }]} numberOfLines={1}>{item.rawAddress}</Text>
-              <Text style={[type.footnote, { color: item.geocodeFailed ? c.red : c.secondary }]}>
-                {formatMinutes(item.commitTimeMinutes)} · {item.packageCount} pkg{item.geocodeFailed ? ' · not located, tap to fix' : ''}
+              <Text style={[type.footnote, { color: item.geocodeFailed || pickupNeedsWindow(item) ? c.red : c.secondary }]}>
+                {isPickup(item)
+                  ? item.windowStartMinutes == null
+                    ? 'Pickup · set window'
+                    : `Pickup ${formatMinutes(item.windowStartMinutes)}–${formatMinutes(item.commitTimeMinutes)}`
+                  : `${formatMinutes(item.commitTimeMinutes)} · ${item.packageCount} pkg`}
+                {item.geocodeFailed ? ' · not located, tap to fix' : ''}
               </Text>
             </View>
-            <Switch value={item.isOversized} onValueChange={() => toggleOversized(item)} accessibilityLabel={`Oversized ${item.rawAddress}`} />
+            {!isPickup(item) && (
+              <Switch value={item.isOversized} onValueChange={() => toggleOversized(item)} accessibilityLabel={`Oversized ${item.rawAddress}`} />
+            )}
           </Pressable>
         )}
         ItemSeparatorComponent={() => <View style={[styles.sep, { backgroundColor: c.separator }]} />}
