@@ -161,6 +161,7 @@ When implementing this specification autonomously on Windows:
      * French/English Quebec address normalization and Levenshtein deduplication (`1234 Boul. St-Jean` vs `1234 Boul Saint-Jean`).
      * OCR spatial row grouping with noisy bounding boxes and commit time parsing (`10:30`, `5:00 PM`, `17:00`, `EOD`).
      * Route optimizer never reaching a business after its closing time when some order avoids it; commit times are a soft cost (superseded rule: see `docs/superpowers/specs/2026-12-04-route-algorithm-design.md`).
+     * Pickups (scanned from Forge's Pickups tab with the Scan tab's Deliveries | Pickups switch) are served strictly inside the window printed top left on their card: never after it closes when some order avoids it, and arriving early means waiting, which costs like driving, so the route fills the gap with nearby deliveries. Pickups take no shelf band and are never merged with another stop (see `docs/superpowers/specs/2026-12-22-pickup-windows-design.md`).
      * Shelf zone distribution across all 6 van zones and oversized `Rear-Floor` overrides.
    * Fix all TypeScript errors and failing Jest tests before proceeding.
 4. **Expo Go Compatibility & Mock Data Mode:**

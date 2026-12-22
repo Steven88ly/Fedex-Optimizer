@@ -341,29 +341,50 @@ export function parseRow(row: string): ParsedStop | null {
   };
 }
 
-/** A row with a time (or EOD) but no address: the top-left time of a Forge card, on its own line. */
+/**
+ * The top-left time of a Forge card, on its own line: times (or EOD) and the words between them, nothing else.
+ * A status bar ("9:41 5G 87%") or a header with a clock in it is not one.
+ */
 function isTimeLine(row: string): boolean {
-  return (findTimes(row).length > 0 || EOD_RE.test(row)) && parseRow(row) === null;
+  if (!findTimes(row).length && !EOD_RE.test(row)) return false;
+  let rest = row;
+  for (const t of findTimes(row).reverse()) rest = rest.slice(0, t.start) + ' ' + rest.slice(t.end);
+  rest = rest.replace(new RegExp(EOD_RE.source, 'gi'), ' ');
+  return rest
+    .toLowerCase()
+    .split(/[\s\-–—:,.()@]+/)
+    .every((w) => w === '' || TIME_LINE_WORDS.has(w));
 }
+
+/** Words a card's time line may hold besides the times ("de 13h à 16h", "between 1 PM and 4 PM"). */
+const TIME_LINE_WORDS = new Set(['à', 'a', 'au', 'to', 'de', 'from', 'between', 'entre', 'et', 'and', 'avant', 'before', 'by']);
+
+/** Rows a card's time may sit above its address with in between (company name, contact). */
+const MAX_TIME_CARRY_ROWS = 2;
 
 /**
  * Forge cards put the time top left, on its own line above the address (sometimes with a company name between).
- * A time-only row is carried forward over rows that are not an address and appended to the first address row
- * without a time of its own; a newer time line replaces it, and an address row with its own time drops it.
+ * A time-only row is carried forward over up to MAX_TIME_CARRY_ROWS rows that are not an address and appended to
+ * the first address row without a time of its own; a newer time line replaces it, an address row with its own
+ * time drops it.
  */
 export function attachTimeLines(rows: string[]): string[] {
   const out: string[] = [];
   let pending: string | null = null;
+  let skipped = 0;
   for (const row of rows) {
     if (isTimeLine(row)) {
-      pending = row;
+      [pending, skipped] = [row, 0];
       continue;
     }
     const p = parseRow(row);
     if (p && pending !== null) {
       out.push(p.times.length || EOD_RE.test(row) ? row : `${row} ${pending}`);
       pending = null;
-    } else out.push(row);
+    } else {
+      out.push(row);
+      if (pending !== null && ++skipped > MAX_TIME_CARRY_ROWS) pending = null;
+    }
   }
   return out;
 }

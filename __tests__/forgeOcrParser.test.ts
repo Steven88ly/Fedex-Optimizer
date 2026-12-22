@@ -448,6 +448,15 @@ describe('cards', () => {
     expect(stops).toHaveLength(1);
     expect(stops[0]).toMatchObject({ civicNumber: '1234', times: [780, 960] });
   });
+  it('a status bar line is not a card time', () => {
+    expect(parseManifestText('9:41 5G 87%\n1234 Boul Hymus')[0]!.times).toEqual([]);
+  });
+  it('a time does not carry past the app header to the first card', () => {
+    expect(parseManifestText('9:41\nForge\nStops\nPickups\n1234 Boul Hymus')[0]!.times).toEqual([]);
+  });
+  it('a time carries over a company name and a contact line', () => {
+    expect(parseManifestText('10:30\nACME INC\nAttn Shipping\n1234 Boul Hymus')[0]!.times).toEqual([630]);
+  });
   it('an address line with its own time keeps it', () => {
     expect(parseManifestText('13:00\n1234 Boul Hymus 10:30')[0]!.times).toEqual([630]);
   });
